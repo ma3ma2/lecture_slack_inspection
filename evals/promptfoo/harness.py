@@ -32,11 +32,18 @@ from openai import OpenAI  # noqa: E402
 
 import app_inspect.services.violation_detector as vd  # noqa: E402
 
-MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini"}
+MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini",
+          "bedrock": os.getenv("BEDROCK_MODEL_ID", "us.amazon.nova-lite-v1:0")}
 ERROR_PREFIX = "LLM判定エラー"
 TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 RETRY_WAIT_SEC = 3.0
 MAX_TRANSIENT_RETRIES = 3
+
+# 判定の温度。**評価の比較条件を揃えるため、評価層で固定する**。
+# 本番コード（violation_detector）は温度を渡さない契約なので、そちらは変えない。
+# tests/unit/test_violation_detector.py::test_llm_score_mode_does_not_pass_temperature が
+# その契約を守っているため、判定コード側に温度を足すと既存テストが落ちる（実測済み）。
+JUDGE_TEMPERATURE = 0.0
 
 # USD / 100 万トークン（docs/research/20261013_detection_model_migration.md の 6.2）
 PRICES = {
@@ -59,6 +66,8 @@ class _Completions:
         self._real = real
 
     def create(self, **kw):
+        # 比較条件を揃えるため、ここで温度を固定する（呼び出し側が指定した場合は尊重）
+        kw.setdefault("temperature", JUDGE_TEMPERATURE)
         t0 = time.time()
         resp = self._real.create(**kw)
         u = resp.usage
@@ -188,7 +197,7 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
            prompts_from_head: bool = False) -> dict:
     """本番の ViolationDetector で 1 投稿を判定し、評価用の結果を返す（判定の失敗は error に入る）"""
     model = model or MODELS[mode]
-    client = get_client(prompts_from_head)
+    client = _bedrock_client() if mode == "bedrock" else get_client(prompts_from_head)
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):
@@ -213,3 +222,24 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
     return {"error": last_err, "is_violation": None, "article_id": None, "confidence": None, "method": None,
             "latency_sec": None, "attempts": retries + 1, "p_warn": None, "article_top3": None,
             "calls": calls, "cost_usd": round(cost_of(calls), 7)}
+
+
+# --- Bedrock（Nova）経路 -----------------------------------------------------
+class BedrockRecordingClient:
+    """Bedrock アダプタを評価用に包む。
+
+    `RecordingClient` と同じ形（`chat.completions.create`）に見せることで、
+    `ViolationDetector` からは OpenAI と区別が付かない。`api_key` は持たない
+    （decisions モードは Bedrock で使えないため、早期に失敗させたい）。
+    """
+
+    def __init__(self, real):
+        self._real = real
+        self.api_key = None
+        self.chat = _Chat(real.chat)
+
+
+def _bedrock_client() -> BedrockRecordingClient:
+    from app_inspect.services.bedrock_client import BedrockChatClient
+
+    return BedrockRecordingClient(BedrockChatClient())
