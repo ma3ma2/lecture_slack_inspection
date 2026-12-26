@@ -21,6 +21,13 @@ class InspectConfig:
 
     use_mock_openai: bool
 
+    # --- 判定に使う LLM プロバイダ（Bedrock 差し替え用） -------------------
+    # llm_provider: "openai"（既定）または "bedrock"
+    # 既定を openai にしてあるので、環境変数を足さない限り従来どおり動く。
+    llm_provider: str = "openai"
+    bedrock_model_id: str = "us.amazon.nova-lite-v1:0"
+    aws_region: str = "us-east-1"
+
 def load_signing_secret() -> str:
     return get_secret("SLACK_SIGNING_SECRET_PARAM_NAME")
 
