@@ -40,4 +40,4 @@ video*.txt
 data/eval/
 reports/pred_*.jsonl
 docs/requirements.md
-
+reports/reasons_*.txt
