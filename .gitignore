@@ -35,3 +35,9 @@ video*.txt
 
 # Claude の作業ルール・設定・記録（commit しない。手元で使う）
 .claude/
+
+# --- PJT04: 評価データと派生物（同意書により公開しない） ---
+data/eval/
+reports/pred_*.jsonl
+docs/requirements.md
+

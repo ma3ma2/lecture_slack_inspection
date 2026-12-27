@@ -50,6 +50,12 @@ PRICES = {
     ("decisions", "gpt-6-luna"): {"in": 0.10, "cached": 0.10, "out": 0.0},
     ("chat", "gpt-6-luna"): {"in": 0.10, "cached": 0.01, "out": 0.50},
     ("chat", "gpt-4o-mini"): {"in": 0.15, "cached": 0.075, "out": 0.60},
+    # Amazon Nova Lite（us-east-1 / on-demand）。
+    # AWS Price List API（AmazonBedrock, us-east-1）の
+    # USE1-NovaLite-input-tokens = 0.00006 USD / 1K、out = 0.00024 USD / 1K を
+    # 1M あたりに直した値。2026-12-27 に取得。
+    ("chat", "us.amazon.nova-lite-v1:0"): {"in": 0.06, "cached": 0.015, "out": 0.24},
+    ("chat", "amazon.nova-lite-v1:0"): {"in": 0.06, "cached": 0.015, "out": 0.24},
 }
 
 _tl = threading.local()
@@ -197,12 +203,16 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
            prompts_from_head: bool = False) -> dict:
     """本番の ViolationDetector で 1 投稿を判定し、評価用の結果を返す（判定の失敗は error に入る）"""
     model = model or MODELS[mode]
+    # "bedrock" は**評価用のモード名**であって、判定コードの detection_mode ではない。
+    # 判定としては経路B（luna）を使う。decisions は Bedrock に相当する機能が無いため、
+    # そのまま渡すと Unknown detection mode で auto に落ち、意図しない経路になる（実測済み）。
+    det_mode = "luna" if mode == "bedrock" else mode
     client = _bedrock_client() if mode == "bedrock" else get_client(prompts_from_head)
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):
         _tl.calls = []
-        det = vd.ViolationDetector(openai_client=client, judge_model=model, detection_mode=mode)
+        det = vd.ViolationDetector(openai_client=client, judge_model=model, detection_mode=det_mode)
         t0 = time.time()
         try:
             res = det.detect(text)
