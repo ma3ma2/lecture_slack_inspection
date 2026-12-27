@@ -23,7 +23,22 @@ from __future__ import annotations
 import argparse
 import json
 from collections import Counter, defaultdict
+from math import comb
 from pathlib import Path
+
+
+def mcnemar_exact(b: int, c: int) -> float:
+    """McNemar の正確検定（両側）。b=改善件数, c=悪化件数。
+
+    同じ投稿に対する2つの判定を比べる場面の正しい検定。片方にしか動かなければ
+    件数が少なくても p が小さくなる（比率の差の検定とは挙動が違う）。
+    """
+    n = b + c
+    if n == 0:
+        return 1.0
+    k = min(b, c)
+    tail = sum(comb(n, i) for i in range(k + 1))
+    return min(1.0, 2 * tail / (2 ** n))
 
 
 def load(path: Path) -> list[dict]:
@@ -127,6 +142,33 @@ def main() -> int:
         if total[key]:
             lines.append(f"| {key} | {total[key]} |")
     lines.append("")
+
+    # McNemar の正確検定: 同じデータに対する2つの判定を比べる正しい検定。
+    # 「改善 b 件 / 悪化 c 件」の偏りだけを見る（両側・二項分布）。
+    det_b = total["見逃し → 検知（改善）"]
+    det_c = total["検知 → 見逃し（悪化）"]
+    fp_b = total["誤検知 → 正常（改善）"]
+    fp_c = total["正常 → 誤検知（悪化）"]
+    p_det = mcnemar_exact(det_b, det_c)
+    p_fp = mcnemar_exact(fp_b, fp_c)
+
+    def verdict(p: float, worse: bool) -> str:
+        if p >= 0.05:
+            return "有意差なし（誤差の範囲）"
+        return "悪化が有意" if worse else "改善が有意"
+
+    lines += [
+        "## 検定（McNemar の正確検定・両側）",
+        "",
+        "| 対象 | 改善 | 悪化 | p値 | 判定 |",
+        "|---|---|---|---|---|",
+        f"| 見逃し（検知率） | {det_b} | {det_c} | {p_det:.3f} | {verdict(p_det, det_c > det_b)} |",
+        f"| 誤検知（適合率） | {fp_b} | {fp_c} | {p_fp:.3f} | {verdict(p_fp, fp_c > fp_b)} |",
+        "",
+        "同じ投稿に対する2つの判定の比較なので、比率の差ではなく**動いた件数の偏り**で検定する"
+        "（McNemar）。有意水準は 0.05。片側しか動かなければ件数が少なくても有意になりやすい。",
+        "",
+    ]
 
     short = {
         "見逃し → 検知（改善）": "見逃し解消",
