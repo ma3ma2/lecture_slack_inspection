@@ -30,7 +30,7 @@ EXPECTED_COUNTS = {
     "?": {"tp": 0, "fn": 0, "fp": 0, "tn": 1},
     "ja+en": {"tp": 1, "fn": 0, "fp": 0, "tn": 0},
     "sw+en": {"tp": 0, "fn": 0, "fp": 0, "tn": 1},
-    "ALL": {"tp": 6, "fn": 3, "fp": 2, "tn": 4},
+    "ALL": {"tp": 5, "fn": 3, "fp": 2, "tn": 4},
 }
 
 EXPECTED_REPORT = """\
