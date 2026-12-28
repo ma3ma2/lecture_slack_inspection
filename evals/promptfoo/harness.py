@@ -34,6 +34,7 @@ import app_inspect.services.violation_detector as vd  # noqa: E402
 
 MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini",
           "bedrock": os.getenv("BEDROCK_MODEL_ID", "us.amazon.nova-lite-v1:0")}
+MODELS["bedrock_verify"] = MODELS["bedrock"]
 ERROR_PREFIX = "LLM判定エラー"
 TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 RETRY_WAIT_SEC = 3.0
@@ -206,8 +207,8 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
     # "bedrock" は**評価用のモード名**であって、判定コードの detection_mode ではない。
     # 判定としては経路B（luna）を使う。decisions は Bedrock に相当する機能が無いため、
     # そのまま渡すと Unknown detection mode で auto に落ち、意図しない経路になる（実測済み）。
-    det_mode = "luna" if mode == "bedrock" else mode
-    client = _bedrock_client() if mode == "bedrock" else get_client(prompts_from_head)
+    det_mode = "luna_verify" if mode == "bedrock_verify" else ("luna" if mode == "bedrock" else mode)
+    client = _bedrock_client() if mode in ("bedrock", "bedrock_verify") else get_client(prompts_from_head)
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):
