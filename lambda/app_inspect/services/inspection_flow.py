@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from common.notion_client import NotionClient
-from common.observability import log_error, log_info
+from common.observability import emit_metric, log, log_error, log_info
 
 from ..components.slack_identity import resolve_slack_identity
 from ..components.slack_notifier import (
@@ -78,6 +78,28 @@ def _resolve_article_display_name(
             article_display_name = resolved_name.strip()
 
     return article_display_name
+
+
+def _record_if_undetermined(
+    context: Any, cfg: Any, inspect_event: InspectEvent, result: ModerationResult,
+) -> bool:
+    """判定できなかった投稿をログとメトリクスに残す。残したら True。
+
+    フラグが無効なら何もせず False を返し、従来どおり「違反なし」として進む。
+    人が判定し直せるように投稿の場所は残すが、本文は残さない。
+    """
+    if getattr(cfg, "record_detection_failure", False) is not True or not result.error:
+        return False
+
+    log(
+        "ERROR", context, action="judge", result="undetermined",
+        event_kind=inspect_event.kind,
+        channel_id=inspect_event.channel_id,
+        message_ts=inspect_event.message_ts,
+        error_message=result.error,
+    )
+    emit_metric(context, "DetectionFailure", 1)
+    return True
 
 
 def _create_violation_record_and_alert(
@@ -169,6 +191,9 @@ def handle_new_message(
 ) -> dict:
     result = moderate_text(inspect_event.text)
 
+    if _record_if_undetermined(context, cfg, inspect_event, result):
+        return {"statusCode": 200, "body": "ok"}
+
     if not result.is_violation or severity_rank(result.severity) < severity_rank(cfg.min_severity_to_alert):
         log_info(context, action="judge", result="not_violation")
         return {"statusCode": 200, "body": "ok"}
@@ -197,6 +222,11 @@ def handle_edited_message(
     moderate_text: Callable[[str], ModerationResult],
 ) -> dict:
     result = moderate_text(inspect_event.text)
+
+    # 判定できていないのに「修正された」とみなして、対応中の違反を閉じないようにする
+    if _record_if_undetermined(context, cfg, inspect_event, result):
+        return {"statusCode": 200, "body": "ok"}
+
     existing_page = notion.find_violation_by_message_ts(inspect_event.message_ts)
 
     decision = decide_edit_transition(

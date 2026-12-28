@@ -28,6 +28,10 @@ class InspectConfig:
     bedrock_model_id: str = "us.amazon.nova-lite-v1:0"
     aws_region: str = "us-east-1"
 
+    # 「判定できなかった」を「違反なし」と分けて扱うか (ISS-01)。
+    # 環境変数 RECORD_DETECTION_FAILURE=true のときだけ有効。既定は従来どおり。
+    record_detection_failure: bool = False
+
 def load_signing_secret() -> str:
     return get_secret("SLACK_SIGNING_SECRET_PARAM_NAME")
 
@@ -61,4 +65,5 @@ def load_config(team_id: str) -> InspectConfig:
         openai_model=_get_env("OPENAI_MODEL"),
         min_severity_to_alert=_get_env("MIN_SEVERITY_TO_ALERT"),
         use_mock_openai=_get_env("USE_MOCK_OPENAI", default="false").lower() == "true",
+        record_detection_failure=_get_env("RECORD_DETECTION_FAILURE", default="false").strip().lower() == "true",
     )
