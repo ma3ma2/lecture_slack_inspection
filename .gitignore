@@ -41,4 +41,8 @@ data/eval/
 reports/pred_*.jsonl
 docs/requirements.md
 reports/reasons_*.txt
+# ケース別の正解条文・判定結果を含む計測メモ（公開しない）
 reports/probe*.md
+reports/*probe*.md
+reports/cands_*.md
+reports/tune_*.md
