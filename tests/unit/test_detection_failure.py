@@ -144,6 +144,19 @@ def test_flag_on_records_failure_in_log_and_metric(monkeypatch, mocker, capsys, 
     out.notion.create_violation_log.assert_not_called()
 
 
+@pytest.mark.parametrize("kind", ["new_message", "edited_message"])
+def test_logged_error_message_is_cut_at_200_chars(monkeypatch, mocker, capsys, kind):
+    """長い例外の文言は先頭 200 文字だけ残し、後ろに続く入力の抜粋はログに出さない"""
+    message = "invalid request " + "x" * 200 + POST
+    out = _run_flow(
+        monkeypatch, mocker, capsys, kind=kind, flag=True, effects=[RuntimeError(message)]
+    )
+    entry = out.undetermined[0]
+    assert entry["error_message"] == f"RuntimeError: {message}"[:200]
+    assert len(entry["error_message"]) == 200
+    assert POST not in json.dumps(entry, ensure_ascii=False)
+
+
 def test_flag_on_failed_edit_does_not_close_violation(monkeypatch, mocker, capsys):
     out = _run_flow(
         monkeypatch, mocker, capsys, kind="edited_message", flag=True, effects=[FAILURE]

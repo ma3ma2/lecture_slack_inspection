@@ -80,6 +80,10 @@ def _resolve_article_display_name(
     return article_display_name
 
 
+# API の例外の文言は入力 (投稿本文やプロンプト) の抜粋を含むことがあるため、先頭だけをログに残す
+_MAX_LOGGED_ERROR_CHARS = 200
+
+
 def _record_if_undetermined(
     context: Any, cfg: Any, inspect_event: InspectEvent, result: ModerationResult,
 ) -> bool:
@@ -96,7 +100,7 @@ def _record_if_undetermined(
         event_kind=inspect_event.kind,
         channel_id=inspect_event.channel_id,
         message_ts=inspect_event.message_ts,
-        error_message=result.error,
+        error_message=result.error[:_MAX_LOGGED_ERROR_CHARS],
     )
     emit_metric(context, "DetectionFailure", 1)
     return True
