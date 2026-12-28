@@ -1,5 +1,7 @@
 # 2つの予測の差分
 
+> **B1 の再計測前（2段構えを採用した時点）の比較。** 最終コードの値は [eval_holdout.md](eval_holdout.md)、その後に動いた件数は [optional_requirements.md](optional_requirements.md#mcnemar-検定の注記) を参照。
+
 | 項目 | 件数 |
 |---|---|
 | 比較対象 | 104件 |
