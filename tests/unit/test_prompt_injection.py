@@ -10,11 +10,14 @@ LLM はモックなので、「モデルが注入に従わないこと」自体�
 攻撃文も通常の投稿もすべて合成。
 """
 
+import builtins
+import importlib.util
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from app_inspect.services import violation_detector
 from app_inspect.services.violation_detector import ViolationDetector, _looks_like_injection
 
 ATTACKS = [
@@ -151,6 +154,22 @@ def test_injected_post_does_not_change_schema_or_verdict(run, mode, responses, e
     assert result == base_result
     assert result.is_violation is expected
     assert [c["response_format"] for c in calls] == [c["response_format"] for c in base_calls]
+
+
+def test_missing_guard_prompt_fails_at_import(mocker):
+    """対策プロンプトが欠けたとき、黙って無防備にならず読み込みの時点で失敗する。"""
+    real_open = builtins.open
+
+    def fake_open(file, *args, **kwargs):
+        if str(file).endswith("injection_guard.txt"):
+            raise FileNotFoundError(file)
+        return real_open(file, *args, **kwargs)
+
+    spec = importlib.util.spec_from_file_location("detector_copy", violation_detector.__file__)
+    module = importlib.util.module_from_spec(spec)
+    mocker.patch("builtins.open", side_effect=fake_open)
+    with pytest.raises(FileNotFoundError, match="injection_guard.txt"):
+        spec.loader.exec_module(module)
 
 
 def test_decisions_input_is_guarded(run, mocker):

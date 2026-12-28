@@ -128,6 +128,11 @@ _INJECTION_RE = re.compile(
 )
 
 
+# 読み込み時に必ず読む。欠けていれば起動の時点で失敗させる
+# (判定中の例外は run_moderation が「違反なし」にするため、そこで気づくのでは遅い)。
+_INJECTION_GUARD = _read_text(os.path.join(_PROMPTS_DIR, "injection_guard.txt"))
+
+
 def _looks_like_injection(text: str) -> bool:
     """投稿に判定への指示らしい文が含まれるか (全角・大文字・不可視文字の差は無視)"""
     normalized = unicodedata.normalize("NFKC", text).lower()
@@ -140,7 +145,7 @@ def _guard_if_suspicious(text: str) -> str:
     if not _looks_like_injection(text):
         return text
     logger.info("Possible prompt injection detected; judging with injection guard")
-    return _render_template(_load_prompt("injection_guard.txt", "{{text}}"), text=text)
+    return _render_template(_INJECTION_GUARD, text=text)
 
 
 @dataclass
