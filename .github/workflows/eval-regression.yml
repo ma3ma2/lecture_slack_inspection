@@ -1,0 +1,35 @@
+# 評価の集計（evals/counts_report.py）の回帰テスト。
+# 合成データ（tests/fixtures/eval/）だけを使う。実データ・AWS 認証・API キーは使わない。
+name: eval-regression
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval-regression:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run eval regression tests
+        run: pytest tests/unit/test_counts_report.py -v
