@@ -26,6 +26,22 @@ def _decode_body(event: dict) -> str:
     return body
 
 
+def _build_llm_client(cfg: Any):
+    """判定に使う LLM クライアントを組み立てる。
+
+    LLM_PROVIDER=bedrock のときだけ Bedrock(Nova) のアダプタを返す。
+    既定は従来どおり OpenAI（環境変数を足さなければ挙動は変わらない）。
+    """
+    if str(getattr(cfg, "llm_provider", "openai")).lower() == "bedrock":
+        from app_inspect.services.bedrock_client import BedrockChatClient
+
+        return BedrockChatClient(
+            model_id=getattr(cfg, "bedrock_model_id", None),
+            region_name=getattr(cfg, "aws_region", None),
+        )
+    return OpenAI(api_key=cfg.openai_api_key)
+
+
 def _build_moderation_executor(
     context: Any, cfg: Any, notion: NotionClient, team_id: str,
 ) -> Callable[[str], ModerationResult]:
@@ -64,11 +80,11 @@ def _build_moderation_executor(
             except Exception as e:
                 log_error(context, action="fetch_local_rules", error=e)
 
-            openai_client = OpenAI(api_key=cfg.openai_api_key)
+            llm_client = _build_llm_client(cfg)
             log_info(context, action="info_text", text=text[:20]) # 違反対象のメッセージ最初の20文字を記録
             
             result = run_moderation(
-                openai_client,
+                llm_client,
                 cfg.openai_model,
                 text,
                 extra_articles=extra_articles,

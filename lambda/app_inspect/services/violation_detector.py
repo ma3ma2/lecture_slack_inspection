@@ -124,7 +124,7 @@ class ViolationDetector:
         mode = mode_raw.strip().lower() if mode_raw else ""
         if not mode:
             mode = "auto"
-        elif mode not in ("auto", "llm_score", "decisions", "luna"):
+        elif mode not in ("auto", "llm_score", "decisions", "luna", "luna_verify"):
             logger.warning("Unknown detection mode '%s', falling back to 'auto'", mode_raw)
             mode = "auto"
 
@@ -181,6 +181,9 @@ class ViolationDetector:
         elif self.detection_mode == "luna":
             result = self._judge_by_chat_pipeline(text, articles)
             method = "Luna"
+        elif self.detection_mode == "luna_verify":
+            result = self._judge_by_chat_pipeline(text, articles, verify=True)
+            method = "LunaVerify"
         else:
             result = self._judge_by_llm(text, articles)
             method = "LLM"
@@ -431,7 +434,28 @@ class ViolationDetector:
             "candidates": candidate_ids,
         }
 
-    def _judge_by_chat_pipeline(self, text: str, articles: list) -> dict:
+    def _verify_candidate(self, text: str, candidate_ids: list, articles: list) -> bool:
+        """候補1位の条文に当てはまるかを確かめる（2段目）。
+
+        1回目は正解の条文を候補1位に挙げながら safe にすることがあるため、
+        候補1位の条文だけを渡して該当性を yes/no で聞く。
+        例外は握って False（昇格しない）。確認が失敗しても1回目の判定に戻るだけで、
+        従来の挙動から悪化しない。
+        """
+        if not candidate_ids:
+            return False
+        article = next((a for a in articles if a.get("id") == candidate_ids[0]), None)
+        if not article:
+            return False
+        try:
+            from .article_verifier import verify_article_applies
+
+            return verify_article_applies(self.client, self.judge_model, text, article)
+        except Exception as e:
+            logger.warning("Article verification failed: %s", e)
+            return False
+
+    def _judge_by_chat_pipeline(self, text: str, articles: list, verify: bool = False) -> dict:
         articles_text = _articles_text(articles)
 
         template = _load_prompt("judge_decision.txt")
@@ -505,6 +529,10 @@ class ViolationDetector:
             else:
                 article_id = None
                 final_reason = f"[luna] {step1_reason}"
+                if verify and self._verify_candidate(text, candidate_ids, articles):
+                    is_warn = True
+                    article_id = candidate_ids[0]
+                    final_reason = f"[luna_verify] {step1_reason}"
 
             return {
                 "is_violation": is_warn,
