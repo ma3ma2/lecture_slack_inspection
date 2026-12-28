@@ -35,6 +35,7 @@ import app_inspect.services.violation_detector as vd  # noqa: E402
 MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini",
           "bedrock": os.getenv("BEDROCK_MODEL_ID", "us.amazon.nova-lite-v1:0")}
 MODELS["bedrock_verify"] = MODELS["bedrock"]
+MODELS["bedrock_micro"] = os.getenv("BEDROCK_MODEL_MICRO_ID", "us.amazon.nova-micro-v1:0")
 ERROR_PREFIX = "LLM判定エラー"
 TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 RETRY_WAIT_SEC = 3.0
@@ -57,6 +58,10 @@ PRICES = {
     # 1M あたりに直した値。2026-12-27 に取得。
     ("chat", "us.amazon.nova-lite-v1:0"): {"in": 0.06, "cached": 0.015, "out": 0.24},
     ("chat", "amazon.nova-lite-v1:0"): {"in": 0.06, "cached": 0.015, "out": 0.24},
+    # Amazon Nova Micro（us-east-1 / on-demand）。AWS Price List API の
+    # USE1-NovaMicro-input-tokens = 0.000035 USD/1K、-output-tokens = 0.00014 USD/1K を 1M あたりに直した値。
+    ("chat", "us.amazon.nova-micro-v1:0"): {"in": 0.035, "cached": 0.035, "out": 0.14},
+    ("chat", "amazon.nova-micro-v1:0"): {"in": 0.035, "cached": 0.035, "out": 0.14},
 }
 
 _tl = threading.local()
@@ -207,8 +212,10 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
     # "bedrock" は**評価用のモード名**であって、判定コードの detection_mode ではない。
     # 判定としては経路B（luna）を使う。decisions は Bedrock に相当する機能が無いため、
     # そのまま渡すと Unknown detection mode で auto に落ち、意図しない経路になる（実測済み）。
-    det_mode = "luna_verify" if mode == "bedrock_verify" else ("luna" if mode == "bedrock" else mode)
-    client = _bedrock_client() if mode in ("bedrock", "bedrock_verify") else get_client(prompts_from_head)
+    det_mode = ("luna_verify" if mode == "bedrock_verify"
+                else ("luna" if mode in ("bedrock", "bedrock_micro") else mode))
+    client = (_bedrock_client() if mode in ("bedrock", "bedrock_verify", "bedrock_micro")
+              else get_client(prompts_from_head))
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):
