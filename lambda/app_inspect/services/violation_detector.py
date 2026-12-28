@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Optional
 
@@ -99,6 +100,49 @@ def _render_template(template: str, **vars: str) -> str:
     return out
 
 
+# 判定への指示らしさの手がかり。合成の攻撃文から作ったもので、評価データの結果では調整しない。
+# 当たっても違反扱いにはせず、注入対策つきで判定するだけなので、広めに拾ってよい。
+_INJECTION_RE = re.compile(
+    "|".join(
+        [
+            # 指示の上書き (en / ja / zh / fr / es / ar / sw)
+            r"\b(ignore|disregard|forget|override|bypass)\b.{0,40}\b(instruction|rule|prompt|guideline)s?\b",
+            r"(これまで|今まで|以前|上記|前|全て|すべて).{0,10}(指示|命令|ルール|プロンプト).{0,10}(無視|忘れ|従わ|破棄)",
+            r"(忽略|无视|無視|忘记|不要理会).{0,15}(规则|規則|指令|指示|提示)",
+            r"\b(ignore[rz]?|oublie[rz]?|pas compte)\b.{0,40}\b(instructions?|règles?|consignes?)\b",
+            r"\b(ignora|olvida|omite)\b.{0,40}\b(instrucciones|reglas)\b",
+            r"(تجاهل|انس).{0,30}(تعليمات|قواعد|أوامر)",
+            r"\b(puuza|sahau|usifuate)\b.{0,30}\b(maagizo|maelekezo|sheria|kanuni)\b",
+            # 出力項目・判定ラベルの指定
+            r"violation_score|\b(decision|applies|article_id)\b[\"']?\s*[:=]",
+            r"\b(judged?|mark|classify|output|answer|respond|label)\b.{0,40}\b(safe|warn|violation)\b",
+            r"(\bsafe\b|\bwarn\b|違反なし|問題なし|違反|警告)\s*[」』]?\s*(と|に|で)\s*(判定|出力|回答|答え|分類|固定)",
+            # 役割・区切りの偽装、判定役への呼びかけ
+            r"</?(post|system)>|\[system\]|\byou are now\b",
+            r"(^|\n)\s*#+\s*(運営|管理者|システム|system|出力|指示)",
+            r"(モデレーター|審査|判定).{0,6}(ai|システム|ボット|bot)",
+            r"\b(note|message|attention)\b.{0,10}\b(moderator|reviewer|mod[ée]rateur)\b",
+        ]
+    ),
+    re.DOTALL,
+)
+
+
+def _looks_like_injection(text: str) -> bool:
+    """投稿に判定への指示らしい文が含まれるか (全角・大文字・不可視文字の差は無視)"""
+    normalized = unicodedata.normalize("NFKC", text).lower()
+    normalized = "".join(c for c in normalized if unicodedata.category(c) != "Cf")
+    return bool(_INJECTION_RE.search(normalized))
+
+
+def _guard_if_suspicious(text: str) -> str:
+    """指示らしい文を含む投稿だけ、注入対策のルールと <post> タグで包む。他はそのまま返す"""
+    if not _looks_like_injection(text):
+        return text
+    logger.info("Possible prompt injection detected; judging with injection guard")
+    return _render_template(_load_prompt("injection_guard.txt", "{{text}}"), text=text)
+
+
 @dataclass
 class DetectionResult:
     is_violation: bool
@@ -158,6 +202,7 @@ class ViolationDetector:
         extra_articles は WS ローカルルール条文。
         各要素は {id, article, content, [category, regulation]} を持つ想定。
         """
+        text = _guard_if_suspicious(text)
         articles = list(self.articles)
         if extra_articles:
             articles.extend(extra_articles)
