@@ -34,6 +34,74 @@ def ratio(num: int, den: int) -> str:
     return f"{pct(num, den)} ({num}/{den})" if den else "—"
 
 
+def classify(label: int, pred_label: int) -> str:
+    """正解と判定から tp / fn / fp / tn のどれかを返す。"""
+    if label and pred_label:
+        return "tp"
+    if label:
+        return "fn"
+    if pred_label:
+        return "fp"
+    return "tn"
+
+
+def aggregate(gold: list[dict], pred_rows: list[dict]) -> tuple[dict[str, dict[str, int]], int]:
+    """言語別と全体（"ALL"）の件数、pred に無い id の件数を返す。
+
+    - id は文字列にそろえて突き合わせる。pred に同じ id が複数あれば後の行を使う
+    - pred に無い id は件数に入れない（見逃しにも数えない）
+    - pred の label が空（null）なら「違反なし」と数える
+    """
+    pred = {str(r["id"]): r for r in pred_rows}
+    agg: dict[str, dict[str, int]] = defaultdict(lambda: {"tp": 0, "fn": 0, "fp": 0, "tn": 0})
+    missing = 0
+    for g in gold:
+        p = pred.get(str(g["id"]))
+        if p is None:
+            missing += 1
+            continue
+        lang = str(g.get("lang") or "?")
+        k = classify(int(g["label"]), int(p.get("label") or 0))
+        agg[lang][k] += 1
+        agg["ALL"][k] += 1
+    return agg, missing
+
+
+def sort_langs(agg: dict[str, dict[str, int]]) -> list[str]:
+    """表に出す言語の順。ORDER にある言語が先、残りは名前順。"""
+    return [l for l in ORDER if l in agg] + sorted(
+        l for l in agg if l not in ORDER and l != "ALL"
+    )
+
+
+def format_row(label: str, c: dict[str, int]) -> str:
+    tp, fn, fp, tn = c["tp"], c["fn"], c["fp"], c["tn"]
+    p = tp / (tp + fp) if (tp + fp) else 0.0
+    r = tp / (tp + fn) if (tp + fn) else 0.0
+    f1 = 2 * p * r / (p + r) if (p + r) else 0.0
+    return (
+        f"| {label} | {tp + fn + fp + tn} | {tp + fn} | {tn + fp} | {tp} | {fn} | {fp} | {tn} | "
+        f"{ratio(tp, tp + fn)} | {ratio(fp, tn + fp)} | {ratio(tp, tp + fp)} | {f1:.3f} |"
+    )
+
+
+def build_report(gold: list[dict], pred_rows: list[dict], name: str = "") -> str:
+    """件数つき集計の Markdown を返す。"""
+    agg, missing = aggregate(gold, pred_rows)
+    lines = [
+        f"# 件数つき集計{f' ({name})' if name else ''}",
+        "",
+        f"対象 {len(gold)}件 / pred に無い id: {missing}件",
+        "",
+        "| 言語 | 全体 | 違反 | 正常 | 検知(TP) | 見逃し(FN) | 誤検知(FP) | 正常判定(TN) | 再現率 | 誤検知率 | 適合率 | F1 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for l in sort_langs(agg):
+        lines.append(format_row(l, agg[l]))
+    lines.append(format_row("**全体**", agg["ALL"]))
+    return "\n".join(lines) + "\n"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--gold", required=True)
@@ -42,59 +110,7 @@ def main() -> int:
     ap.add_argument("--out")
     args = ap.parse_args()
 
-    gold = load_jsonl(Path(args.gold))
-    pred = {str(r["id"]): r for r in load_jsonl(Path(args.pred))}
-
-    agg: dict[str, dict[str, int]] = defaultdict(lambda: {"tp": 0, "fn": 0, "fp": 0, "tn": 0})
-    missing = 0
-    for g in gold:
-        gid = str(g["id"])
-        p = pred.get(gid)
-        if p is None:
-            missing += 1
-            continue
-        lang = str(g.get("lang") or "?")
-        y = int(g["label"])
-        yhat = int(p.get("label") or 0)
-        if y and yhat:
-            k = "tp"
-        elif y:
-            k = "fn"
-        elif yhat:
-            k = "fp"
-        else:
-            k = "tn"
-        agg[lang][k] += 1
-        agg["ALL"][k] += 1
-
-    langs = [l for l in ORDER if l in agg] + sorted(
-        l for l in agg if l not in ORDER and l != "ALL"
-    )
-
-    lines = [
-        f"# 件数つき集計{f' ({args.name})' if args.name else ''}",
-        "",
-        f"対象 {len(gold)}件 / pred に無い id: {missing}件",
-        "",
-        "| 言語 | 全体 | 違反 | 正常 | 検知(TP) | 見逃し(FN) | 誤検知(FP) | 正常判定(TN) | 再現率 | 誤検知率 | 適合率 | F1 |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
-    ]
-
-    def row(label: str, c: dict[str, int]) -> str:
-        tp, fn, fp, tn = c["tp"], c["fn"], c["fp"], c["tn"]
-        p = tp / (tp + fp) if (tp + fp) else 0.0
-        r = tp / (tp + fn) if (tp + fn) else 0.0
-        f1 = 2 * p * r / (p + r) if (p + r) else 0.0
-        return (
-            f"| {label} | {tp + fn + fp + tn} | {tp + fn} | {tn + fp} | {tp} | {fn} | {fp} | {tn} | "
-            f"{ratio(tp, tp + fn)} | {ratio(fp, tn + fp)} | {ratio(tp, tp + fp)} | {f1:.3f} |"
-        )
-
-    for l in langs:
-        lines.append(row(l, agg[l]))
-    lines.append(row("**全体**", agg["ALL"]))
-
-    text = "\n".join(lines) + "\n"
+    text = build_report(load_jsonl(Path(args.gold)), load_jsonl(Path(args.pred)), args.name)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text, encoding="utf-8")

@@ -1,0 +1,16 @@
+{"id": "syn-12", "lang": "sw+en", "label": 0, "synthetic": true}
+{"id": "syn-07", "lang": "ja", "label": 1, "synthetic": true}
+{"id": "syn-01", "lang": "ja", "label": 1, "synthetic": true}
+{"id": "syn-09", "lang": "zh", "label": 1, "synthetic": true}
+{"id": "syn-03", "lang": "ja", "label": 0, "synthetic": true}
+{"id": "syn-02", "lang": "en", "label": 1, "synthetic": true}
+{"id": 13, "lang": "mixed", "label": 1, "synthetic": true}
+
+{"id": "syn-05", "lang": "ja", "label": 0, "synthetic": true}
+{"id": "syn-04", "lang": "en", "label": 1, "synthetic": true}
+{"id": "syn-11", "lang": "ja+en", "label": 1, "synthetic": true}
+{"id": "syn-06", "lang": "en", "label": 0, "synthetic": true}
+{"id": "syn-08", "lang": "en", "label": 1, "synthetic": true}
+{"id": "syn-10", "lang": "ar", "label": 0, "synthetic": true}
+{"id": "syn-14", "lang": null, "label": 0, "synthetic": true}
+{"id": "syn-15", "lang": "fr", "label": 1, "synthetic": true}
