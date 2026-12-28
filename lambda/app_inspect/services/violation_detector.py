@@ -156,6 +156,7 @@ class DetectionResult:
     article_id: Optional[str]
     category: Optional[str]
     reason: str
+    error: Optional[str] = None  # 判定できなかったときの原因 (判定できたら None)
 
 
 class ViolationDetector:
@@ -258,6 +259,7 @@ class ViolationDetector:
             article_id=aid,
             category=category,
             reason=reason,
+            error=result.get("error"),
         )
 
     def _normalize_article_id(self, article_id: Optional[str]) -> Optional[str]:
@@ -319,6 +321,7 @@ class ViolationDetector:
                 "article_id": None,
                 "category": None,
                 "reason": f"LLM判定エラー: {e}",
+                "error": f"{type(e).__name__}: {e}",
             }
 
     def _choose_article(self, text: str, candidates: list[dict]) -> dict:
@@ -598,4 +601,5 @@ class ViolationDetector:
                 "article_id": None,
                 "category": None,
                 "reason": f"LLM判定エラー: {e}",
+                "error": f"{type(e).__name__}: {e}",
             }
