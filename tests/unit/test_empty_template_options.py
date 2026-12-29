@@ -8,6 +8,7 @@ import pytest
 from app_alert.handler import lambda_handler as alert_handler
 from app_inspect.components.slack_notifier import send_new_violation_alert
 from app_inspect.services.models import ModerationResult, SlackIdentity
+from app_remind.services.reminder import _send_48h_notification
 from common.observability import build_context
 from common.template_manager import DEFAULT_TEMPLATE_OPTION_VALUE, FALLBACK_TEMPLATES
 
@@ -138,3 +139,51 @@ def test_approve_with_real_template_still_writes_relation(
     assert alert_env.slack.chat_postMessage.call_args.kwargs["text"] == "選択した本文"
     alert_env.notion.set_template_relation.assert_called_once()
     assert alert_env.notion.set_template_relation.call_args.args[1] == "p-1"
+
+
+def _send_48h(mocker, options: list) -> dict:
+    mocker.patch("app_remind.services.reminder.get_template_options", return_value=options)
+    slack, notion = MagicMock(), MagicMock()
+    notion.parse_slack_link.return_value = ("C_ORIGIN", "1700000000.12345")
+    _send_48h_notification(
+        slack, notion,
+        fields={"admin_channel_id": "C_ADMIN", "admin_message_ts": "1700000001.00001"},
+        page_id="page-1",
+        notion_api_key="key",
+        template_db_id="tmpl-db",
+    )
+    return _template_select(slack.chat_postMessage.call_args.kwargs["blocks"], "rewarn_template")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [[], [{"page_id": "p-1", "name": "標準警告", "usage": "警告"}]],
+    ids=["db_empty", "no_rewarn_usage"],
+)
+def test_48h_option_values_are_not_empty_without_templates(mocker, options):
+    select = _send_48h(mocker, options)
+
+    _assert_values_not_empty(select)
+    assert [o["value"] for o in select["options"]] == [DEFAULT_TEMPLATE_OPTION_VALUE]
+
+
+def test_48h_template_select_is_unchanged_with_templates(mocker):
+    select = _send_48h(mocker, [{"page_id": "p-re", "name": "再", "usage": "再警告"}])
+
+    option = {"text": {"type": "plain_text", "text": "再"}, "value": "p-re"}
+    assert select["options"] == [option]
+    assert select["initial_option"] == option
+
+
+def test_rewarn_with_default_option_uses_fallback_and_writes_no_relation(
+    alert_env, load_contract_fixture, to_apigw_form_event
+):
+    event = _click(
+        load_contract_fixture, to_apigw_form_event,
+        "rewarn_violation", DEFAULT_TEMPLATE_OPTION_VALUE,
+    )
+    assert alert_handler(event, {})["statusCode"] == 200
+
+    assert alert_env.slack.chat_postMessage.call_args.kwargs["text"] == FALLBACK_TEMPLATES["再警告"]
+    alert_env.get_page.assert_not_called()
+    assert alert_env.notion.update_rewarn_info.call_args.kwargs["template_page_id"] == ""
