@@ -187,3 +187,46 @@ def test_scheduler_role_can_only_invoke_lambda_d():
     assert "ManagedPolicyArns" not in properties
     for policy in _make_template().find_resources("AWS::IAM::Policy").values():
         assert {"Ref": role_id} not in policy["Properties"].get("Roles", [])
+
+
+def test_gas_caller_user_is_disabled_by_default():
+    """GAS 用 IAM ユーザーを作るかどうかをパラメータで選べ、既定では作らないことを確認"""
+    template = _make_template()
+    template.has_parameter("EnableGasCallerUser", {
+        "Type": "String",
+        "Default": "false",
+        "AllowedValues": ["true", "false"],
+    })
+    template.has_condition("GasCallerUserEnabled", {
+        "Fn::Equals": [{"Ref": "EnableGasCallerUser"}, "true"],
+    })
+
+
+def test_all_gas_caller_resources_have_the_condition():
+    """GAS 用の User / AccessKey / Policy / Output すべてに Condition が付き、ほかには付かないことを確認"""
+    template = _make_template().to_json()
+    # ユーザーとアクセスキーは GAS 用の1件ずつだけ
+    _make_template().resource_count_is("AWS::IAM::User", 1)
+    _make_template().resource_count_is("AWS::IAM::AccessKey", 1)
+    conditional = {
+        logical_id: resource
+        for logical_id, resource in template["Resources"].items()
+        if resource.get("Condition") == "GasCallerUserEnabled"
+    }
+    assert sorted(resource["Type"] for resource in conditional.values()) == [
+        "AWS::IAM::AccessKey",
+        "AWS::IAM::Policy",
+        "AWS::IAM::User",
+    ]
+    (user_id,) = [k for k, v in conditional.items() if v["Type"] == "AWS::IAM::User"]
+    (policy,) = [v for v in conditional.values() if v["Type"] == "AWS::IAM::Policy"]
+    assert policy["Properties"]["Users"] == [{"Ref": user_id}]
+    assert [s["Action"] for s in policy["Properties"]["PolicyDocument"]["Statement"]] == ["execute-api:Invoke"]
+    assert [k for k, v in template["Outputs"].items() if v.get("Condition") == "GasCallerUserEnabled"] == [
+        "OAuthAllowlistGasCallerAccessKeyId",
+    ]
+    # Condition のないものが GAS 用リソースを参照していると、false のときデプロイに失敗する
+    for section in ("Resources", "Outputs"):
+        for name, body in template[section].items():
+            if body.get("Condition") != "GasCallerUserEnabled":
+                assert not [k for k in conditional if f"'{k}'" in str(body)], name

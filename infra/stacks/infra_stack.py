@@ -1,8 +1,10 @@
 from aws_cdk import (
     Stack,
+    CfnCondition,
     CfnParameter,
     CfnOutput,
     Duration,
+    Fn,
     aws_apigateway as apigw,
     aws_lambda as _lambda,
     aws_ssm as ssm,
@@ -188,6 +190,15 @@ class InfraStack(Stack):
             type="Number",
             default=5,
             description="EventBridge Scheduler interval in minutes for Lambda D.",
+        )
+
+        enable_gas_caller_user = CfnParameter(
+            self,
+            "EnableGasCallerUser",
+            type="String",
+            default="false",
+            allowed_values=["true", "false"],
+            description="Create the IAM user and access key for GAS to call /admin/oauth-allowlist. true requires iam:CreateUser and iam:CreateAccessKey.",
         )
 
         # -----------------------------
@@ -493,15 +504,26 @@ class InfraStack(Stack):
         # APIメソッド1つに限定する。SecretAccessKeyはCfnOutputに出さず、
         # 払い出し直後にAWSコンソール/CLIで一度だけ確認してGASのScript
         # Propertiesへ転記する運用とする(コードやOutputに平文で残さない)。
+        #
+        # デプロイに使う講義アカウントのロールには iam:CreateUser がないため、既定では作らない。
+        # ユーザーを参照するもの(アクセスキー・ポリシー・Output)にも同じ Condition を付けること。
+        # 付け忘れると、false のとき存在しないリソースを参照してデプロイに失敗する。
+        gas_caller_condition = CfnCondition(
+            self,
+            "GasCallerUserEnabled",
+            expression=Fn.condition_equals(enable_gas_caller_user.value_as_string, "true"),
+        )
         gas_caller_user = iam.User(
             self,
             "OAuthAllowlistGasCallerUser",
         )
+        gas_caller_user.node.default_child.cfn_options.condition = gas_caller_condition
         gas_caller_access_key = iam.CfnAccessKey(
             self,
             "OAuthAllowlistGasCallerAccessKey",
             user_name=gas_caller_user.user_name,
         )
+        gas_caller_access_key.cfn_options.condition = gas_caller_condition
 
         # -----------------------------
         # 8. API Gateway (Slack エンドポイント)
@@ -583,6 +605,9 @@ class InfraStack(Stack):
                 resources=[oauth_allowlist_method.method_arn],
             )
         )
+        # add_to_policy が作る AWS::IAM::Policy
+        gas_caller_policy = gas_caller_user.node.find_child("DefaultPolicy")
+        gas_caller_policy.node.default_child.cfn_options.condition = gas_caller_condition
 
         # -----------------------------
         # 9. Outputs
@@ -636,6 +661,7 @@ class InfraStack(Stack):
             self,
             "OAuthAllowlistGasCallerAccessKeyId",
             value=gas_caller_access_key.ref,
+            condition=gas_caller_condition,
             description="AccessKeyId for GAS to call /admin/oauth-allowlist with SigV4. "
                          "SecretAccessKey is intentionally not output here; retrieve it once "
                          "from the AWS Console/CLI right after deploy.",
