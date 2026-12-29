@@ -8,8 +8,7 @@ from aws_cdk import (
     aws_ssm as ssm,
     aws_logs as logs,
     aws_iam as iam,
-    aws_events as events,
-    aws_events_targets as targets,
+    aws_scheduler as scheduler,
 )
 from constructs import Construct
 
@@ -188,7 +187,7 @@ class InfraStack(Stack):
             "RemindScheduleMinutes",
             type="Number",
             default=5,
-            description="EventBridge schedule interval in minutes for Lambda D.",
+            description="EventBridge Scheduler interval in minutes for Lambda D.",
         )
 
         # -----------------------------
@@ -318,16 +317,38 @@ class InfraStack(Stack):
             {"Command": ["app_remind.handler.lambda_handler"]},
         )
 
-        # EventBridge定期実行ルール
-        remind_rule = events.Rule(
+        # EventBridge Scheduler による定期実行。
+        # デプロイに使う講義アカウントのロールには events:PutRule がないため、
+        # EventBridge ルール（events.Rule）は使わない。
+        # 権限はインラインポリシーにして、スケジュールより先に必ず付いた状態にする。
+        remind_scheduler_role = iam.Role(
             self,
-            "RemindScheduleRule",
-            schedule=events.Schedule.rate(
-                Duration.minutes(remind_schedule_minutes.value_as_number)
-            ),
-            description="Trigger Lambda D (app_remind) periodically",
+            "RemindSchedulerRole",
+            assumed_by=iam.ServicePrincipal("scheduler.amazonaws.com"),
+            description="Allows EventBridge Scheduler to invoke Lambda D (app_remind)",
+            inline_policies={
+                "InvokeLambdaD": iam.PolicyDocument(
+                    statements=[
+                        iam.PolicyStatement(
+                            actions=["lambda:InvokeFunction"],
+                            resources=[lambda_d.function_arn],
+                        )
+                    ]
+                )
+            },
         )
-        remind_rule.add_target(targets.LambdaFunction(lambda_d))
+        scheduler.CfnSchedule(
+            self,
+            "RemindSchedule",
+            description="Trigger Lambda D (app_remind) periodically",
+            schedule_expression=f"rate({remind_schedule_minutes.value_as_string} minutes)",
+            flexible_time_window=scheduler.CfnSchedule.FlexibleTimeWindowProperty(mode="OFF"),
+            state="ENABLED",
+            target=scheduler.CfnSchedule.TargetProperty(
+                arn=lambda_d.function_arn,
+                role_arn=remind_scheduler_role.role_arn,
+            ),
+        )
 
         # -----------------------------
         # 6.5 Lambda E: バッチスキャン (app_batch)

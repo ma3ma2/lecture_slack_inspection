@@ -125,3 +125,65 @@ def test_bedrock_permission_is_limited_to_lambda_a_and_nova_lite():
             "Condition": {"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}},
         },
     ]
+
+
+def _lambda_arn(app_name: str) -> dict:
+    functions = _make_template().find_resources("AWS::Lambda::Function", {
+        "Properties": {"ImageConfig": {"Command": [f"{app_name}.handler.lambda_handler"]}},
+    })
+    (logical_id,) = functions
+    return {"Fn::GetAtt": [logical_id, "Arn"]}
+
+
+def test_lambda_d_is_triggered_by_eventbridge_scheduler():
+    """Lambda D の定期実行が EventBridge Scheduler 1件だけで、EventBridge ルールを使わないことを確認"""
+    template = _make_template()
+    # デプロイに使うロールに events:PutRule がないため、ルールが1件でもあるとデプロイに失敗する
+    template.resource_count_is("AWS::Events::Rule", 0)
+    template.resource_count_is("AWS::Scheduler::Schedule", 1)
+    template.has_parameter("RemindScheduleMinutes", {"Type": "Number", "Default": 5})
+    (role_id,) = _scheduler_roles()
+    template.has_resource_properties("AWS::Scheduler::Schedule", {
+        "ScheduleExpression": {"Fn::Join": ["", [
+            "rate(", {"Ref": "RemindScheduleMinutes"}, " minutes)",
+        ]]},
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "State": "ENABLED",
+        "Target": {
+            "Arn": _lambda_arn("app_remind"),
+            "RoleArn": {"Fn::GetAtt": [role_id, "Arn"]},
+        },
+    })
+
+
+def _scheduler_roles() -> dict:
+    """信頼ポリシーに Scheduler を含む IAM ロール"""
+    return {
+        logical_id: role
+        for logical_id, role in _make_template().find_resources("AWS::IAM::Role").items()
+        if "scheduler.amazonaws.com" in str(role["Properties"]["AssumeRolePolicyDocument"])
+    }
+
+
+def test_scheduler_role_can_only_invoke_lambda_d():
+    """Scheduler の実行ロールの権限が Lambda D の起動だけに絞られていることを確認"""
+    ((role_id, role),) = _scheduler_roles().items()
+    properties = role["Properties"]
+    assert properties["AssumeRolePolicyDocument"]["Statement"] == [{
+        "Action": "sts:AssumeRole",
+        "Effect": "Allow",
+        "Principal": {"Service": "scheduler.amazonaws.com"},
+    }]
+    assert [
+        statement
+        for policy in properties["Policies"]
+        for statement in policy["PolicyDocument"]["Statement"]
+    ] == [{
+        "Action": "lambda:InvokeFunction",
+        "Effect": "Allow",
+        "Resource": _lambda_arn("app_remind"),
+    }]
+    # インライン以外の経路で権限が増えていないこと
+    assert "ManagedPolicyArns" not in properties
+    for policy in _make_template().find_resources("AWS::IAM::Policy").values():
+        assert {"Ref": role_id} not in policy["Properties"].get("Roles", [])
