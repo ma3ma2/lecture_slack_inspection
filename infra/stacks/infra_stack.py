@@ -13,6 +13,15 @@ from aws_cdk import (
 )
 from constructs import Construct
 
+# Lambda A が呼ぶ Bedrock の推論プロファイル。
+# app_inspect/services/config.py の既定値（bedrock_model_id / aws_region）と一致させること。
+# スタックのリージョン（ap-northeast-1）とは別に、us-east-1 の Bedrock を呼ぶ。
+BEDROCK_REGION = "us-east-1"
+BEDROCK_INFERENCE_PROFILE_ID = "us.amazon.nova-lite-v1:0"
+BEDROCK_FOUNDATION_MODEL_ID = "amazon.nova-lite-v1:0"
+# us-east-1 から上のプロファイルを呼んだときに振り分けられるリージョン
+BEDROCK_DESTINATION_REGIONS = ["us-east-1", "us-east-2", "us-west-2"]
+
 
 class InfraStack(Stack):
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
@@ -140,13 +149,22 @@ class InfraStack(Stack):
             description="OpenAI model name for content moderation.",
         )
 
+        llm_provider = CfnParameter(
+            self,
+            "LLMProvider",
+            type="String",
+            default="bedrock",
+            allowed_values=["bedrock", "openai"],
+            description="LLM provider for Lambda A. With bedrock, set DetectionMode to luna_verify (decisions is OpenAI only).",
+        )
+
         detection_mode = CfnParameter(
             self,
             "DetectionMode",
             type="String",
             default="auto",
-            allowed_values=["auto", "llm_score", "decisions", "luna"],
-            description="Violation detection mode (auto, llm_score, decisions, luna; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
+            allowed_values=["auto", "llm_score", "decisions", "luna", "luna_verify"],
+            description="Violation detection mode (auto, llm_score, decisions, luna, luna_verify; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
         )
 
         min_severity_to_alert = CfnParameter(
@@ -204,6 +222,7 @@ class InfraStack(Stack):
                 "NOTION_HEALTH_DB_ID": notion_health_db_id.value_as_string,
                 "NOTION_WS_LIST_DB_ID": notion_ws_list_db_id.value_as_string,
                 "OPENAI_MODEL": openai_model.value_as_string,
+                "LLM_PROVIDER": llm_provider.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
                 "MIN_SEVERITY_TO_ALERT": min_severity_to_alert.value_as_string,
                 "USE_MOCK_OPENAI": "false",
@@ -386,6 +405,32 @@ class InfraStack(Stack):
         lambda_b.add_to_role_policy(runtime_policy)
         lambda_d.add_to_role_policy(runtime_policy)
         lambda_e.add_to_role_policy(runtime_policy)
+
+        # Lambda A: Bedrock の呼び出し（Converse API も bedrock:InvokeModel で認可される）。
+        # 推論プロファイル経由の呼び出しには、プロファイルと振り分け先の基盤モデルの
+        # 両方の権限が要る。基盤モデル側はこのプロファイル経由の呼び出しだけに限定する。
+        bedrock_profile_arn = (
+            f"arn:aws:bedrock:{BEDROCK_REGION}:{self.account}"
+            f":inference-profile/{BEDROCK_INFERENCE_PROFILE_ID}"
+        )
+        lambda_a.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["bedrock:InvokeModel"],
+                resources=[bedrock_profile_arn],
+            )
+        )
+        lambda_a.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["bedrock:InvokeModel"],
+                resources=[
+                    f"arn:aws:bedrock:{region}::foundation-model/{BEDROCK_FOUNDATION_MODEL_ID}"
+                    for region in BEDROCK_DESTINATION_REGIONS
+                ],
+                conditions={
+                    "StringEquals": {"bedrock:InferenceProfileArn": bedrock_profile_arn}
+                },
+            )
+        )
 
         oauth_policy = iam.PolicyStatement(
             actions=["ssm:GetParameter", "ssm:PutParameter"],

@@ -59,3 +59,64 @@ def test_apigw_created():
         "Name": "slack-bot-api",
         "EndpointConfiguration": assertions.Match.absent(),
     })
+
+
+def _lambda_environment(app_name: str) -> dict:
+    functions = _make_template().find_resources("AWS::Lambda::Function", {
+        "Properties": {"ImageConfig": {"Command": [f"{app_name}.handler.lambda_handler"]}},
+    })
+    (function,) = functions.values()
+    return function["Properties"]["Environment"]["Variables"]
+
+
+def test_llm_provider_and_detection_mode_parameters():
+    """判定の構成（Bedrock + luna_verify）を CDK パラメータで選べることを確認"""
+    template = _make_template()
+    template.has_parameter("LLMProvider", {
+        "Type": "String",
+        "Default": "bedrock",
+        "AllowedValues": ["bedrock", "openai"],
+    })
+    template.has_parameter("DetectionMode", {
+        "Type": "String",
+        "Default": "auto",
+        "AllowedValues": ["auto", "llm_score", "decisions", "luna", "luna_verify"],
+    })
+
+
+def test_lambda_a_receives_detection_settings():
+    """Lambda A に判定の設定が渡り、既定のまま使うものは渡していないことを確認"""
+    env = _lambda_environment("app_inspect")
+    assert env["LLM_PROVIDER"] == {"Ref": "LLMProvider"}
+    assert env["DETECTION_MODE"] == {"Ref": "DetectionMode"}
+    # AWS_REGION は Lambda の予約済み環境変数なので、設定するとデプロイに失敗する
+    for name in ("AWS_REGION", "BEDROCK_MODEL_ID", "RECORD_DETECTION_FAILURE"):
+        assert name not in env
+
+
+def test_bedrock_permission_is_limited_to_lambda_a_and_nova_lite():
+    """Bedrock の権限が Lambda A だけにあり、使う推論プロファイルに絞られていることを確認"""
+    profile_arn = {"Fn::Join": ["", [
+        "arn:aws:bedrock:us-east-1:",
+        {"Ref": "AWS::AccountId"},
+        ":inference-profile/us.amazon.nova-lite-v1:0",
+    ]]}
+    statements = [
+        (logical_id, statement)
+        for logical_id, policy in _make_template().find_resources("AWS::IAM::Policy").items()
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+        if "bedrock:" in str(statement["Action"])
+    ]
+    assert all(logical_id.startswith("LambdaAAppInspect") for logical_id, _ in statements)
+    assert [statement for _, statement in statements] == [
+        {"Action": "bedrock:InvokeModel", "Effect": "Allow", "Resource": profile_arn},
+        {
+            "Action": "bedrock:InvokeModel",
+            "Effect": "Allow",
+            "Resource": [
+                f"arn:aws:bedrock:{region}::foundation-model/amazon.nova-lite-v1:0"
+                for region in ("us-east-1", "us-east-2", "us-west-2")
+            ],
+            "Condition": {"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}},
+        },
+    ]
