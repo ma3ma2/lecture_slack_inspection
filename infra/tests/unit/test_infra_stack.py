@@ -94,6 +94,11 @@ def test_lambda_a_receives_detection_settings():
         assert name not in env
 
 
+def test_lambda_e_detection_mode_is_fixed_to_auto():
+    """Lambda E（バッチ）は DetectionMode パラメータを参照せず、auto 固定であることを確認"""
+    assert _lambda_environment("app_batch")["DETECTION_MODE"] == "auto"
+
+
 def test_bedrock_permission_is_limited_to_lambda_a_and_nova_lite():
     """Bedrock の権限が Lambda A だけにあり、使う推論プロファイルに絞られていることを確認"""
     profile_arn = {"Fn::Join": ["", [

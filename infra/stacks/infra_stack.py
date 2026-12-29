@@ -164,7 +164,7 @@ class InfraStack(Stack):
             type="String",
             default="auto",
             allowed_values=["auto", "llm_score", "decisions", "luna", "luna_verify"],
-            description="Violation detection mode (auto, llm_score, decisions, luna, luna_verify; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
+            description="Violation detection mode for Lambda A only (auto, llm_score, decisions, luna, luna_verify; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
         )
 
         min_severity_to_alert = CfnParameter(
@@ -348,7 +348,8 @@ class InfraStack(Stack):
                 "NOTION_API_KEY_PARAM_NAME": notion_api_key_param_name.value_as_string,
                 "NOTION_DB_ID": notion_db_id.value_as_string,
                 "NOTION_ARTICLES_DB_ID": notion_articles_db_id.value_as_string,
-                "DETECTION_MODE": detection_mode.value_as_string,
+                # DetectionMode パラメータは Lambda A 用。Lambda E は従来どおり auto
+                "DETECTION_MODE": "auto",
                 "USE_MOCK_OPENAI": "false",
                 "BATCH_MAX_MESSAGES_PER_INVOKE": "2000",
                 "BATCH_SLEEP_MS": "100",
