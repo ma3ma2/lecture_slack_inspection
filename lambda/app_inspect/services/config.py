@@ -65,5 +65,6 @@ def load_config(team_id: str) -> InspectConfig:
         openai_model=_get_env("OPENAI_MODEL"),
         min_severity_to_alert=_get_env("MIN_SEVERITY_TO_ALERT"),
         use_mock_openai=_get_env("USE_MOCK_OPENAI", default="false").lower() == "true",
+        llm_provider=_get_env("LLM_PROVIDER", default="openai").strip().lower(),
         record_detection_failure=_get_env("RECORD_DETECTION_FAILURE", default="false").strip().lower() == "true",
     )
