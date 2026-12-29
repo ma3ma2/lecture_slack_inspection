@@ -11,6 +11,10 @@ logger = logging.getLogger(__name__)
 _NOTION_API_BASE = "https://api.notion.com/v1"
 _CACHE_TTL_SECONDS = 30 * 60  # 30分
 
+# テンプレートが 0 件のときに static_select の既定 option に入れる value。
+# Slack は空文字の value を invalid_blocks で拒否する。page_id ではないので Notion には書かない。
+DEFAULT_TEMPLATE_OPTION_VALUE = "default"
+
 # モジュールレベルキャッシュ（Warm Start間で保持）
 _template_cache: dict[str, dict[str, str]] = {}
 _cache_loaded_at: float = 0.0

@@ -1,6 +1,8 @@
 from __future__ import annotations
 from typing import Any, Iterable
 
+from common.template_manager import DEFAULT_TEMPLATE_OPTION_VALUE
+
 WARNING_TEMPLATE_BLOCK_ID = "warning_template"
 WARNING_TEMPLATE_ACTION_ID = "warning_template_select"
 
@@ -9,7 +11,7 @@ DISMISS_ACTION_ID = "dismiss_violation"
 
 # テンプレートDBから取得できない場合のフォールバック選択肢
 DEFAULT_WARNING_TEMPLATE_OPTIONS: list[tuple[str, str]] = [
-    ("デフォルト警告文", ""),
+    ("デフォルト警告文", DEFAULT_TEMPLATE_OPTION_VALUE),
 ]
 
 

@@ -2,6 +2,8 @@
 from __future__ import annotations
 from typing import Any
 
+from common.template_manager import DEFAULT_TEMPLATE_OPTION_VALUE
+
 REWARN_TEMPLATE_BLOCK_ID = "rewarn_template"
 REWARN_TEMPLATE_ACTION_ID = "rewarn_template_select"
 
@@ -9,7 +11,7 @@ REWARN_ACTION_ID = "rewarn_violation"
 CLOSE_ACTION_ID = "close_violation"
 
 DEFAULT_REWARN_TEMPLATE_OPTIONS: list[tuple[str, str]] = [
-    ("デフォルト再警告文", ""),
+    ("デフォルト再警告文", DEFAULT_TEMPLATE_OPTION_VALUE),
 ]
 
 

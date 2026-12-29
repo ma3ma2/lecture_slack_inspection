@@ -8,7 +8,11 @@ if TYPE_CHECKING:
     from slack_sdk import WebClient
     from common.notion_client import NotionClient
 
-from common.template_manager import resolve_template, render_template
+from common.template_manager import (
+    DEFAULT_TEMPLATE_OPTION_VALUE,
+    render_template,
+    resolve_template,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +28,17 @@ class ActionContext:
 
 
 def _extract_template_selection(payload: dict) -> str | None:
-    """block_actionsペイロードのstateからプルダウン選択値を取得（全block走査）"""
+    """block_actionsペイロードのstateからプルダウン選択値を取得（全block走査）
+
+    既定 option（DEFAULT_TEMPLATE_OPTION_VALUE）は page_id ではないため、未選択として None を返す。
+    """
     state = payload.get("state", {}).get("values", {})
     for block_data in state.values():
         for action_data in block_data.values():
             selected = action_data.get("selected_option")
             if selected:
-                return selected.get("value")
+                value = selected.get("value")
+                return None if value == DEFAULT_TEMPLATE_OPTION_VALUE else value
     return None
 
 
