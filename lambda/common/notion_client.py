@@ -302,8 +302,11 @@ class NotionClient:
     def get_status(self, page_id: str) -> Optional[str]:
         """対応ステータスの現在値を返す。未設定なら空文字、取得できなければ None"""
         page = self.get_page(page_id)
-        if page is None:
-            return None
+        return None if page is None else self.extract_status(page)
+
+    @staticmethod
+    def extract_status(page: dict[str, Any]) -> str:
+        """ページから対応ステータスを取り出す。未設定なら空文字"""
         select = (page.get("properties", {}).get("対応ステータス") or {}).get("select") or {}
         return select.get("name") or ""
 
