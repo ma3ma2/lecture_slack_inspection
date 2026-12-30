@@ -30,6 +30,19 @@ def _build_workspace_clients() -> dict[str, WebClient]:
     return workspace_clients
 
 
+def _summarize_failures(
+    stats: dict[str, int], deletion_stats: dict[str, int], recovery_stats: dict[str, int],
+) -> str:
+    """処理できなかった件数をまとめる。失敗が無ければ空文字"""
+    counts = {
+        "48h経過チェックの失敗": stats.get("errors", 0),
+        "通知先が無く通知できなかった期限超過": stats.get("expired_unnotified", 0),
+        "削除チェックの失敗": deletion_stats.get("errors", 0),
+        "未通知の違反の回収の失敗": recovery_stats.get("errors", 0),
+    }
+    return " / ".join(f"{label}: {count}件" for label, count in counts.items() if count)
+
+
 def lambda_handler(event: dict, context: Any) -> dict:
     ctx = build_context(event, context, service=SERVICE)
     total_timer = Timer()
@@ -74,7 +87,13 @@ def lambda_handler(event: dict, context: Any) -> dict:
                  elapsed_ms=round(elapsed_ms, 1))
         emit_metric(ctx, "TotalLatencyMs", elapsed_ms, unit="Milliseconds")
 
-        write_health(SERVICE, "正常", notion_api_key=cfg.notion_api_key)
+        # レコード単位の失敗は握って続けているので、件数でヘルスを判定する
+        failure_summary = _summarize_failures(stats, deletion_stats, recovery_stats)
+        if failure_summary:
+            emit_metric(ctx, "RemindError", 1)
+            write_health(SERVICE, "エラー", failure_summary, notion_api_key=cfg.notion_api_key)
+        else:
+            write_health(SERVICE, "正常", notion_api_key=cfg.notion_api_key)
         return {"statusCode": 200, "body": "ok"}
 
     except Exception as e:

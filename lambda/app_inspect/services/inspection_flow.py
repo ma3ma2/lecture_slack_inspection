@@ -139,6 +139,7 @@ def _create_violation_record_and_alert(
     slack_client: Any,
     notion: NotionClient,
     result: ModerationResult,
+    failures: list[str],
 ) -> dict:
     identity = resolve_slack_identity(
         context=context,
@@ -177,6 +178,7 @@ def _create_violation_record_and_alert(
             channel_id=inspect_event.channel_id, message_ts=inspect_event.message_ts,
         )
         emit_metric(context, "ViolationRecordFailure", 1)
+        failures.append("違反ログの作成に失敗")
         return {"statusCode": 200, "body": "error_handled"}
     log_info(context, action="notion_page_created", page_id=notion_page_id)
 
@@ -212,6 +214,7 @@ def _create_violation_record_and_alert(
         or notion.update_admin_notification(notion_page_id, **destination)
     ):
         log("ERROR", context, action="save_admin_notification", result="fail", page_id=notion_page_id)
+        failures.append("通知先の保存に失敗")
         return {"statusCode": 200, "body": "error_handled"}
 
     log_info(context, action="alert_sent", result="success", page_id=notion_page_id)
@@ -226,8 +229,13 @@ def handle_new_message(
     slack_client: Any,
     notion: NotionClient,
     moderate_text: Callable[[str], ModerationResult],
+    failures: list[str] | None = None,
 ) -> dict:
+    """failures を渡すと、握って 200 を返した失敗の種類を追加する（ヘルスの判定に使う）"""
+    failures = failures if failures is not None else []
     result = moderate_text(inspect_event.text)
+    if isinstance(result.error, str) and result.error:
+        failures.append("判定不能")
 
     if _record_if_undetermined(context, cfg, inspect_event, result):
         return {"statusCode": 200, "body": "ok"}
@@ -244,9 +252,11 @@ def handle_new_message(
             slack_client=slack_client,
             notion=notion,
             result=result,
+            failures=failures,
         )
     except Exception as e:
         log_error(context, action="external_service_call", error=e)
+        failures.append(f"記録・通知の処理に失敗: {type(e).__name__}")
         return {"statusCode": 200, "body": "error_handled"}
 
 
@@ -258,8 +268,13 @@ def handle_edited_message(
     slack_client: Any,
     notion: NotionClient,
     moderate_text: Callable[[str], ModerationResult],
+    failures: list[str] | None = None,
 ) -> dict:
+    """failures を渡すと、握って 200 を返した失敗の種類を追加する（ヘルスの判定に使う）"""
+    failures = failures if failures is not None else []
     result = moderate_text(inspect_event.text)
+    if isinstance(result.error, str) and result.error:
+        failures.append("判定不能")
 
     # 判定できていないのに「修正された」とみなして、対応中の違反を閉じないようにする。
     # 記録するかどうかはフラグに従うが、閉じないことはフラグに関係なく守る
@@ -294,9 +309,11 @@ def handle_edited_message(
                 slack_client=slack_client,
                 notion=notion,
                 result=result,
+                failures=failures,
             )
         except Exception as e:
             log_error(context, action="external_service_call", error=e)
+            failures.append(f"記録・通知の処理に失敗: {type(e).__name__}")
             return {"statusCode": 200, "body": "error_handled"}
 
     assert existing_page is not None
@@ -330,6 +347,7 @@ def handle_edited_message(
                 "ERROR", context, action="edit_judge", result="close_failed",
                 page_id=page_id, status=decision.current_status,
             )
+            failures.append("対応終了への更新に失敗")
             # 編集イベントは再送されず、自動では閉じ直せないので、人に知らせる
             if admin_channel_id and admin_message_ts:
                 send_edit_close_failed_reply(
