@@ -18,6 +18,11 @@ from .services.models import ModerationResult
 
 SERVICE = "app_inspect"
 
+# Bedrock の判定に使う合計時間の上限。残りは Notion・Slack・ログ・ヘルスの処理に残す。
+# Lambda A のタイムアウト（infra_stack.py の 30 秒）を変えるときは見直すこと
+MAX_LLM_BUDGET_SECONDS = 22.0
+RESERVED_SECONDS_AFTER_LLM = 8.0
+
 
 def _decode_body(event: dict) -> str:
     body = event.get("body", "") or ""
@@ -26,7 +31,16 @@ def _decode_body(event: dict) -> str:
     return body
 
 
-def _build_llm_client(cfg: Any):
+def _llm_budget_seconds(aws_context: Any) -> float:
+    """Lambda の残り時間から、判定に使ってよい秒数を求める。"""
+    get_remaining = getattr(aws_context, "get_remaining_time_in_millis", None)
+    remaining_ms = get_remaining() if callable(get_remaining) else None
+    if not isinstance(remaining_ms, (int, float)):
+        return MAX_LLM_BUDGET_SECONDS
+    return min(MAX_LLM_BUDGET_SECONDS, remaining_ms / 1000 - RESERVED_SECONDS_AFTER_LLM)
+
+
+def _build_llm_client(cfg: Any, aws_context: Any = None):
     """判定に使う LLM クライアントを組み立てる。
 
     LLM_PROVIDER=bedrock のときだけ Bedrock(Nova) のアダプタを返す。
@@ -38,12 +52,13 @@ def _build_llm_client(cfg: Any):
         return BedrockChatClient(
             model_id=getattr(cfg, "bedrock_model_id", None),
             region_name=getattr(cfg, "aws_region", None),
+            time_budget_seconds=_llm_budget_seconds(aws_context),
         )
     return OpenAI(api_key=cfg.openai_api_key)
 
 
 def _build_moderation_executor(
-    context: Any, cfg: Any, notion: NotionClient, team_id: str,
+    context: Any, cfg: Any, notion: NotionClient, team_id: str, aws_context: Any = None,
 ) -> Callable[[str], ModerationResult]:
     def _moderate(text: str) -> ModerationResult:
         log_info(context, action="start_moderation", text_length=len(text))
@@ -80,7 +95,7 @@ def _build_moderation_executor(
             except Exception as e:
                 log_error(context, action="fetch_local_rules", error=e)
 
-            llm_client = _build_llm_client(cfg)
+            llm_client = _build_llm_client(cfg, aws_context)
             log_info(context, action="info_text", text=text[:20]) # 違反対象のメッセージ最初の20文字を記録
             
             result = run_moderation(
@@ -97,7 +112,8 @@ def _build_moderation_executor(
 
 
 def lambda_handler(event: dict, context: Any) -> dict:
-    context = build_context(event, context, service=SERVICE)
+    aws_context = context
+    context = build_context(event, aws_context, service=SERVICE)
     total_timer = Timer()
     log_info(context, action="request_received")
 
@@ -164,7 +180,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
             articles_db_id=cfg.notion_articles_db_id,
             ws_list_db_id=cfg.notion_ws_list_db_id,
         )
-        moderate_text = _build_moderation_executor(context, cfg, notion, team_id)
+        moderate_text = _build_moderation_executor(context, cfg, notion, team_id, aws_context)
 
         if inspect_event.kind == "new_message":
             response = handle_new_message(

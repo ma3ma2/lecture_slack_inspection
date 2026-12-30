@@ -18,6 +18,11 @@
     `BedrockOutputError` を送出する。「違反でない」に黙って倒さない。
     呼び出し側（`ViolationDetector`）は既存どおり例外を捕捉して
     `is_violation=False` ＋ 理由にエラーを残す。
+
+時間の上限:
+    botocore の既定（読み取り 60 秒・内部で再試行）では Lambda A の上限 30 秒を超え、
+    例外処理の前に強制終了される。読み取りを短くし、再試行はこのアダプタだけで行う。
+    `time_budget_seconds` を渡すと、合計時間に収まらない呼び出しを始めずに例外にする。
 """
 from __future__ import annotations
 
@@ -30,7 +35,14 @@ from types import SimpleNamespace
 from typing import Any, Optional
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.config import Config
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,16 +51,30 @@ DEFAULT_MAX_TOKENS = 2048
 DEFAULT_TEMPERATURE = 0.0
 MAX_ATTEMPTS = 3
 RETRY_BASE_SECONDS = 1.0
+CONNECT_TIMEOUT_SECONDS = 2
+# 判定 1 件は最大 2 回呼ぶ。2 回とも上限まで待っても Lambda A の 30 秒に収まる値にする
+READ_TIMEOUT_SECONDS = 8
 TOOL_NAME_FALLBACK = "emit_structured_output"
 TOOL_DESCRIPTION = "判定結果を構造化して返すためのツール。必ず1回だけ呼び出すこと。"
 
-_RETRYABLE_CODES = {"ThrottlingException", "TooManyRequestsException", "ServiceUnavailableException"}
+_RETRYABLE_CODES = {
+    "ThrottlingException",
+    "TooManyRequestsException",
+    "ServiceUnavailableException",
+    "InternalServerException",
+}
+# 読み取りのタイムアウトは時間を使い切っているので再試行しない
+_RETRYABLE_ERRORS = (ConnectTimeoutError, EndpointConnectionError, ConnectionClosedError)
 _TOOL_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
 _UNSUPPORTED_SCHEMA_KEYS = ("$schema", "strict")
 
 
 class BedrockOutputError(RuntimeError):
     """構造化出力が得られなかったことを表す。"""
+
+
+class BedrockTimeBudgetError(RuntimeError):
+    """合計時間の上限に収まらないため、呼び出しをやめたことを表す。"""
 
 
 def _sanitize_tool_name(name: str) -> str:
@@ -159,6 +185,8 @@ class BedrockChatClient:
         temperature: float = DEFAULT_TEMPERATURE,
         max_attempts: int = MAX_ATTEMPTS,
         sleep: Any = time.sleep,
+        time_budget_seconds: Optional[float] = None,
+        clock: Any = time.monotonic,
     ) -> None:
         self.model_id = model_id or os.getenv("BEDROCK_MODEL_ID") or DEFAULT_MODEL_ID
         self.region_name = region_name or os.getenv("AWS_REGION") or "us-east-1"
@@ -166,7 +194,18 @@ class BedrockChatClient:
         self.temperature = temperature
         self.max_attempts = max(1, max_attempts)
         self._sleep = sleep
-        self._client = client or boto3.client("bedrock-runtime", region_name=self.region_name)
+        self._clock = clock
+        # 上限はこのクライアントの全呼び出しの合計。1 投稿ごとに作り直す前提で使う
+        self._deadline = None if time_budget_seconds is None else clock() + time_budget_seconds
+        self._client = client or boto3.client(
+            "bedrock-runtime",
+            region_name=self.region_name,
+            config=Config(
+                connect_timeout=CONNECT_TIMEOUT_SECONDS,
+                read_timeout=READ_TIMEOUT_SECONDS,
+                retries={"total_max_attempts": 1},
+            ),
+        )
         self.chat = SimpleNamespace(completions=_Completions(self))
 
     # -- 内部 ---------------------------------------------------------------
@@ -180,16 +219,29 @@ class BedrockChatClient:
             return requested
         return self.model_id
 
+    def _fits_in_budget(self, wait: float = 0.0) -> bool:
+        """wait 秒待ってから 1 回呼び、上限まで待たされても、合計時間に収まるか。"""
+        if self._deadline is None:
+            return True
+        worst = wait + CONNECT_TIMEOUT_SECONDS + READ_TIMEOUT_SECONDS
+        return self._clock() + worst <= self._deadline
+
     def _invoke(self, request: dict) -> dict:
+        if not self._fits_in_budget():
+            raise BedrockTimeBudgetError("Bedrock を呼ぶ時間が残っていない")
         attempt = 0
         while True:
             attempt += 1
             try:
                 return self._client.converse(**request)
-            except ClientError as e:
-                code = getattr(e, "response", {}).get("Error", {}).get("Code", "")
-                if code in _RETRYABLE_CODES and attempt < self.max_attempts:
-                    wait = RETRY_BASE_SECONDS * (2 ** (attempt - 1))
+            except (ClientError, *_RETRYABLE_ERRORS) as e:
+                if isinstance(e, ClientError):
+                    code = getattr(e, "response", {}).get("Error", {}).get("Code", "")
+                    retryable = code in _RETRYABLE_CODES
+                else:
+                    code, retryable = type(e).__name__, True
+                wait = RETRY_BASE_SECONDS * (2 ** (attempt - 1))
+                if retryable and attempt < self.max_attempts and self._fits_in_budget(wait):
                     logger.warning("Bedrock %s: retry %d/%d in %.1fs", code, attempt, self.max_attempts, wait)
                     self._sleep(wait)
                     continue
