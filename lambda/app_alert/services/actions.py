@@ -111,11 +111,31 @@ def _now_slack_datetime_token() -> str:
     return f"<!date^{unix_sec}^{{date_short_pretty}} {{time}}|{fallback}>"
 
 
+def _remaining_actions(
+    original_blocks: list[dict[str, Any]] | None, status: str,
+) -> list[dict[str, Any]]:
+    """元メッセージの actions のうち、status からまだ押せるボタンだけを残したもの"""
+    remaining: list[dict[str, Any]] = []
+    for b in (original_blocks or []):
+        if b.get("type") != "actions":
+            continue
+        usable = [
+            e for e in b.get("elements") or []
+            if (t := _TRANSITIONS.get(e.get("action_id") or "")) and status in t.allowed_from
+        ]
+        if usable:
+            remaining.append({**b, "elements": usable})
+    return remaining
+
+
 def _build_admin_updated_blocks(
     original_blocks: list[dict[str, Any]] | None,
     status_text: str,
 ) -> list[dict[str, Any]]:
-    """元メッセージからボタン・プルダウンを除去し、ステータスを先頭に挿入"""
+    """元メッセージからボタン・プルダウンを除去し、ステータスを先頭に挿入。
+
+    残すボタンは _remaining_actions で作り、呼び出し側が末尾に付ける。
+    """
     status_block = {
         "type": "context",
         "block_id": STATUS_BLOCK_ID,
@@ -169,15 +189,16 @@ def _update_admin_message(
     context: ActionContext,
     text: str,
     status_text: str,
+    status: str,
     extra_blocks: list[dict[str, Any]] | None = None,
 ) -> bool:
-    """管理chのメッセージをステータス表示に更新する（元のボタンは消える）。
+    """管理chのメッセージをステータス表示に更新する。ボタンは status から押せるものだけを残す。
 
     更新できなければ、同じ内容をスレッドに出して False を返す。
     """
     if not context.admin_channel or not context.admin_message_ts:
         return True
-    extra = extra_blocks or []
+    extra = (extra_blocks or []) + _remaining_actions(context.admin_blocks, status)
     try:
         slack.chat_update(
             channel=context.admin_channel,
@@ -204,7 +225,7 @@ def _show_done(
         f"{transition.emoji} *{transition.target}* by {_responder_text(responder_id)}"
         f" • {_now_slack_datetime_token()}"
     )
-    return _update_admin_message(slack, context, transition.target, status_text)
+    return _update_admin_message(slack, context, transition.target, status_text, transition.target)
 
 
 def _check_transition(
@@ -238,7 +259,7 @@ def _check_transition(
     if status not in allowed:
         logger.info("Skip %s: current status is %s", context.action_id, status or "(empty)")
         label = f"処理済み（現在のステータス: {status or '未設定'}）"
-        return _update_admin_message(slack, context, label, f"ℹ️ *{label}*")
+        return _update_admin_message(slack, context, label, f"ℹ️ *{label}*", status)
 
     return None
 
@@ -300,7 +321,8 @@ def _record_and_show(
             "value": json.dumps(record, ensure_ascii=False, separators=(",", ":")),
         }],
     }
-    _update_admin_message(slack, context, label, status_text, [retry_block])
+    # Notion はまだ前の状態だが、送信は済んでいるので、送信後の状態として残すボタンを決める
+    _update_admin_message(slack, context, label, status_text, transition.target, [retry_block])
     return False
 
 
