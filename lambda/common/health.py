@@ -11,6 +11,7 @@ _HEALTH_DISPLAY_NAMES = {
     "app_inspect": "A: 違反検出",
     "app_alert": "B: Slackボタン処理",
     "app_remind": "D: 定期チェック",
+    "app_batch": "E: 一括判定",
 }
 
 

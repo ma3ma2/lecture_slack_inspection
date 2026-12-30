@@ -113,13 +113,18 @@ def test_lambda_a_timeout_matches_llm_time_budget():
     })
 
 
-def test_lambda_e_detection_mode_is_fixed_to_auto():
-    """Lambda E（バッチ）は DetectionMode パラメータを参照せず、auto 固定であることを確認"""
-    assert _lambda_environment("app_batch")["DETECTION_MODE"] == "auto"
+def test_lambda_e_uses_the_same_judge_settings_as_lambda_a():
+    """Lambda E（バッチ）の判定の構成が Lambda A と同じで、ヘルスも書けることを確認 (A-10)"""
+    env_a, env_e = _lambda_environment("app_inspect"), _lambda_environment("app_batch")
+    for name in (
+        "OPENAI_MODEL", "LLM_PROVIDER", "DETECTION_MODE",
+        "NOTION_ARTICLES_DB_ID", "NOTION_WS_LIST_DB_ID", "NOTION_HEALTH_DB_ID",
+    ):
+        assert env_e[name] == env_a[name], name
 
 
-def test_bedrock_permission_is_limited_to_lambda_a_and_nova_lite():
-    """Bedrock の権限が Lambda A だけにあり、使う推論プロファイルに絞られていることを確認"""
+def test_bedrock_permission_is_limited_to_lambda_a_e_and_nova_lite():
+    """Bedrock の権限が判定をする Lambda A・E だけにあり、使う推論プロファイルに絞られていることを確認"""
     profile_arn = {"Fn::Join": ["", [
         "arn:aws:bedrock:us-east-1:",
         {"Ref": "AWS::AccountId"},
@@ -131,8 +136,7 @@ def test_bedrock_permission_is_limited_to_lambda_a_and_nova_lite():
         for statement in policy["Properties"]["PolicyDocument"]["Statement"]
         if "bedrock:" in str(statement["Action"])
     ]
-    assert all(logical_id.startswith("LambdaAAppInspect") for logical_id, _ in statements)
-    assert [statement for _, statement in statements] == [
+    expected = [
         {"Action": "bedrock:InvokeModel", "Effect": "Allow", "Resource": profile_arn},
         {
             "Action": "bedrock:InvokeModel",
@@ -144,6 +148,9 @@ def test_bedrock_permission_is_limited_to_lambda_a_and_nova_lite():
             "Condition": {"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}},
         },
     ]
+    for prefix in ("LambdaAAppInspect", "LambdaEAppBatch"):
+        assert [s for logical_id, s in statements if logical_id.startswith(prefix)] == expected
+    assert len(statements) == 2 * len(expected)
 
 
 def _lambda_arn(app_name: str) -> dict:

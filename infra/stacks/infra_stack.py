@@ -14,7 +14,7 @@ from aws_cdk import (
 )
 from constructs import Construct
 
-# Lambda A が呼ぶ Bedrock の推論プロファイル。
+# Lambda A・E が呼ぶ Bedrock の推論プロファイル。
 # app_inspect/services/config.py の既定値（bedrock_model_id / aws_region）と一致させること。
 # スタックのリージョン（ap-northeast-1）とは別に、us-east-1 の Bedrock を呼ぶ。
 BEDROCK_REGION = "us-east-1"
@@ -156,7 +156,7 @@ class InfraStack(Stack):
             type="String",
             default="bedrock",
             allowed_values=["bedrock", "openai"],
-            description="LLM provider for Lambda A. With bedrock, set DetectionMode to luna_verify (decisions is OpenAI only).",
+            description="LLM provider for Lambda A and E. With bedrock, set DetectionMode to luna_verify (decisions is OpenAI only).",
         )
 
         detection_mode = CfnParameter(
@@ -165,7 +165,7 @@ class InfraStack(Stack):
             type="String",
             default="auto",
             allowed_values=["auto", "llm_score", "decisions", "luna", "luna_verify"],
-            description="Violation detection mode for Lambda A only (auto, llm_score, decisions, luna, luna_verify; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
+            description="Violation detection mode for Lambda A and E (auto, llm_score, decisions, luna, luna_verify; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
         )
 
         record_detection_failure = CfnParameter(
@@ -391,8 +391,12 @@ class InfraStack(Stack):
                 "NOTION_API_KEY_PARAM_NAME": notion_api_key_param_name.value_as_string,
                 "NOTION_DB_ID": notion_db_id.value_as_string,
                 "NOTION_ARTICLES_DB_ID": notion_articles_db_id.value_as_string,
-                # DetectionMode パラメータは Lambda A 用。Lambda E は従来どおり auto
-                "DETECTION_MODE": "auto",
+                "NOTION_HEALTH_DB_ID": notion_health_db_id.value_as_string,
+                "NOTION_WS_LIST_DB_ID": notion_ws_list_db_id.value_as_string,
+                # 判定の構成は Lambda A とそろえる
+                "OPENAI_MODEL": openai_model.value_as_string,
+                "LLM_PROVIDER": llm_provider.value_as_string,
+                "DETECTION_MODE": detection_mode.value_as_string,
                 "USE_MOCK_OPENAI": "false",
                 "BATCH_MAX_MESSAGES_PER_INVOKE": "2000",
                 "BATCH_SLEEP_MS": "100",
@@ -450,31 +454,32 @@ class InfraStack(Stack):
         lambda_d.add_to_role_policy(runtime_policy)
         lambda_e.add_to_role_policy(runtime_policy)
 
-        # Lambda A: Bedrock の呼び出し（Converse API も bedrock:InvokeModel で認可される）。
+        # Lambda A・E: Bedrock の呼び出し（Converse API も bedrock:InvokeModel で認可される）。
         # 推論プロファイル経由の呼び出しには、プロファイルと振り分け先の基盤モデルの
         # 両方の権限が要る。基盤モデル側はこのプロファイル経由の呼び出しだけに限定する。
         bedrock_profile_arn = (
             f"arn:aws:bedrock:{BEDROCK_REGION}:{self.account}"
             f":inference-profile/{BEDROCK_INFERENCE_PROFILE_ID}"
         )
-        lambda_a.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["bedrock:InvokeModel"],
-                resources=[bedrock_profile_arn],
+        for judge_lambda in (lambda_a, lambda_e):
+            judge_lambda.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["bedrock:InvokeModel"],
+                    resources=[bedrock_profile_arn],
+                )
             )
-        )
-        lambda_a.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["bedrock:InvokeModel"],
-                resources=[
-                    f"arn:aws:bedrock:{region}::foundation-model/{BEDROCK_FOUNDATION_MODEL_ID}"
-                    for region in BEDROCK_DESTINATION_REGIONS
-                ],
-                conditions={
-                    "StringEquals": {"bedrock:InferenceProfileArn": bedrock_profile_arn}
-                },
+            judge_lambda.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["bedrock:InvokeModel"],
+                    resources=[
+                        f"arn:aws:bedrock:{region}::foundation-model/{BEDROCK_FOUNDATION_MODEL_ID}"
+                        for region in BEDROCK_DESTINATION_REGIONS
+                    ],
+                    conditions={
+                        "StringEquals": {"bedrock:InferenceProfileArn": bedrock_profile_arn}
+                    },
+                )
             )
-        )
 
         oauth_policy = iam.PolicyStatement(
             actions=["ssm:GetParameter", "ssm:PutParameter"],
