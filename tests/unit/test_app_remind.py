@@ -7,6 +7,7 @@ import pytest
 
 from common.notion_client import NotionClient
 from app_remind.services.reminder import (
+    MessageState,
     check_message_exists,
     process_reminders,
     _resolve_slack_client,
@@ -198,19 +199,19 @@ class TestCheckMessageExists:
         mock_slack.conversations_history.return_value = {
             "messages": [{"ts": "1234567890.123456"}]
         }
-        assert check_message_exists(mock_slack, "C123", "1234567890.123456") is True
+        assert check_message_exists(mock_slack, "C123", "1234567890.123456") is MessageState.EXISTS
 
     def test_message_deleted(self):
         mock_slack = MagicMock()
         mock_slack.conversations_history.return_value = {"messages": []}
-        assert check_message_exists(mock_slack, "C123", "1234567890.123456") is False
+        assert check_message_exists(mock_slack, "C123", "1234567890.123456") is MessageState.DELETED
 
     def test_different_ts(self):
         mock_slack = MagicMock()
         mock_slack.conversations_history.return_value = {
             "messages": [{"ts": "9999999999.999999"}]
         }
-        assert check_message_exists(mock_slack, "C123", "1234567890.123456") is False
+        assert check_message_exists(mock_slack, "C123", "1234567890.123456") is MessageState.DELETED
 
 
 class TestResolveSlackClient:
@@ -258,6 +259,7 @@ class TestProcessReminders:
         mock_notion.extract_reminder_fields = NotionClient.extract_reminder_fields
         mock_notion.is_past_threshold = NotionClient.is_past_threshold
         mock_notion.parse_slack_link = NotionClient.parse_slack_link
+        mock_notion.parse_slack_thread_ts = NotionClient.parse_slack_thread_ts
         mock_notion.mark_48h_over.return_value = True
         mock_notion.mark_closed.return_value = True
         mock_notion.update_status.return_value = True

@@ -70,6 +70,7 @@ def verify_article_applies(
 ) -> bool:
     """投稿が条文の禁じる行為に該当するか。yes のときだけ True を返す。
 
+    applies が yes / no でなければ ValueError を送出する（出力の欠落を no とみなさない）。
     例外は呼び出し側で扱う（この関数では握りつぶさない）。
     """
     prompt = VERIFY_PROMPT.format(
@@ -85,4 +86,7 @@ def verify_article_applies(
     )
     content = (resp.choices[0].message.content or "").strip()
     data = json.loads(content) if content else {}
-    return str(data.get("applies") or "").strip().lower() == "yes"
+    applies = str(data.get("applies") or "").strip().lower()
+    if applies not in ("yes", "no"):
+        raise ValueError("applies is missing or invalid in structured output")
+    return applies == "yes"

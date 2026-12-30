@@ -2,6 +2,7 @@
 
 import logging
 import os
+from enum import Enum
 from typing import Optional
 
 from slack_sdk import WebClient
@@ -20,26 +21,60 @@ logger = logging.getLogger(__name__)
 TITLE_TRUNCATE_LEN = 50
 
 
-def check_message_exists(slack: WebClient, channel_id: str, message_ts: str) -> bool:
-    """元投稿がまだ存在するか確認（tombstone=削除済みも検出）"""
+class MessageState(Enum):
+    """元投稿の存在確認の結果"""
+
+    EXISTS = "exists"
+    DELETED = "deleted"
+    UNKNOWN = "unknown"  # API エラーなどで確認できなかった。削除とはみなさない
+
+
+def check_message_exists(
+    slack: WebClient, channel_id: str, message_ts: str, thread_ts: Optional[str] = None,
+) -> MessageState:
+    """元投稿がまだ存在するか確認する（tombstone=削除済みも検出）
+
+    API が成功し、対象が無いか tombstone のときだけ DELETED とする。
+    thread_ts があり message_ts と異なればスレッド返信とみなす。返信は
+    conversations.history に出ないため conversations.replies で確認する。
+    """
+    is_reply = bool(thread_ts) and thread_ts != message_ts
     try:
-        resp = slack.conversations_history(
-            channel=channel_id,
-            oldest=message_ts,
-            latest=message_ts,
-            inclusive=True,
-            limit=1,
-        )
-        messages = resp.get("messages", [])
-        if not messages or messages[0].get("ts") != message_ts:
-            return False
-        # スレッド返信があると削除後もtombstoneとして残る
-        if messages[0].get("subtype") == "tombstone":
-            return False
-        return True
+        if is_reply:
+            # 親は範囲外でも先頭に含まれるため、limit=1 にすると返信が落ちる
+            resp = slack.conversations_replies(
+                channel=channel_id,
+                ts=thread_ts,
+                oldest=message_ts,
+                latest=message_ts,
+                inclusive=True,
+                limit=10,
+            )
+        else:
+            resp = slack.conversations_history(
+                channel=channel_id,
+                oldest=message_ts,
+                latest=message_ts,
+                inclusive=True,
+                limit=1,
+            )
     except SlackApiError as e:
         logger.error("Message existence check failed (%s/%s): %s", channel_id, message_ts, e)
-        return False
+        return MessageState.UNKNOWN
+
+    message = next(
+        (m for m in resp.get("messages") or [] if m.get("ts") == message_ts), None,
+    )
+    if message is None:
+        if is_reply and resp.get("has_more"):
+            # 続きのページに残っている可能性があるので、削除と断定しない
+            logger.error("Reply not found in first page (%s/%s)", channel_id, message_ts)
+            return MessageState.UNKNOWN
+        return MessageState.DELETED
+    # スレッド返信があると削除後もtombstoneとして残る
+    if message.get("subtype") == "tombstone":
+        return MessageState.DELETED
+    return MessageState.EXISTS
 
 
 def _send_thread_message(slack: WebClient, channel_id: str, message_ts: str, text: str, log_prefix: str) -> bool:
@@ -242,7 +277,14 @@ def process_reminders(
             stats["skipped_no_client"] += 1
             continue
 
-        if not check_message_exists(client, channel_id, message_ts):
+        state = check_message_exists(
+            client, channel_id, message_ts, notion.parse_slack_thread_ts(fields["post_link"]),
+        )
+        if state is MessageState.UNKNOWN:
+            logger.warning("[SKIP] Message existence unknown: %s", page_id)
+            stats["errors"] += 1
+            continue
+        if state is MessageState.DELETED:
             logger.info("[DELETED] Message already deleted: %s", title)
             stats["already_deleted"] += 1
             if not dry_run:
@@ -330,7 +372,14 @@ def process_deletion_check(
             stats["skipped_no_client"] += 1
             continue
 
-        if check_message_exists(client, channel_id, message_ts):
+        state = check_message_exists(
+            client, channel_id, message_ts, notion.parse_slack_thread_ts(fields["post_link"]),
+        )
+        if state is MessageState.UNKNOWN:
+            logger.warning("[SKIP] Message existence unknown: %s", page_id)
+            stats["errors"] += 1
+            continue
+        if state is MessageState.EXISTS:
             stats["alive"] += 1
             continue
 

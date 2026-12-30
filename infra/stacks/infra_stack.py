@@ -168,6 +168,15 @@ class InfraStack(Stack):
             description="Violation detection mode for Lambda A only (auto, llm_score, decisions, luna, luna_verify; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
         )
 
+        record_detection_failure = CfnParameter(
+            self,
+            "RecordDetectionFailure",
+            type="String",
+            default="true",
+            allowed_values=["true", "false"],
+            description="Log and count posts Lambda A could not judge (DetectionFailure metric) instead of treating them as non-violations.",
+        )
+
         min_severity_to_alert = CfnParameter(
             self,
             "MinSeverityToAlert",
@@ -234,6 +243,7 @@ class InfraStack(Stack):
                 "OPENAI_MODEL": openai_model.value_as_string,
                 "LLM_PROVIDER": llm_provider.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
+                "RECORD_DETECTION_FAILURE": record_detection_failure.value_as_string,
                 "MIN_SEVERITY_TO_ALERT": min_severity_to_alert.value_as_string,
                 "USE_MOCK_OPENAI": "false",
             },

@@ -65,9 +65,9 @@ def test_detector_crash_is_marked(mocker):
     "mode, effects, is_violation",
     [
         ("luna", [SAFE], False),
-        # 条文選び・該当性の確認だけの失敗は、違反かどうかは決まっているので対象外
+        # 条文選びだけの失敗は、違反かどうかは決まっているので対象外
         ("luna", [{**SAFE, "decision": "warn"}, FAILURE], True),
-        ("luna_verify", [SAFE, FAILURE], False),
+        ("luna_verify", [SAFE, {"applies": "no", "grounds": "g"}], False),
         # Decisions API が落ちても、予備経路で判定できれば対象外
         ("decisions", [SAFE], False),
     ],
@@ -77,6 +77,38 @@ def test_determined_result_has_no_error(monkeypatch, decisions_down, mode, effec
     result = run_moderation(_client(*effects), "test-model", POST)
     assert result.error is None
     assert result.is_violation is is_violation
+
+
+@pytest.mark.parametrize(
+    "mode, effects",
+    [
+        # 該当性の確認 (2 段目) の失敗・出力の欠落
+        ("luna_verify", [SAFE, FAILURE]),
+        ("luna_verify", [SAFE, {}]),
+        ("luna_verify", [SAFE, {"grounds": "g"}]),
+        ("luna_verify", [SAFE, {"applies": "maybe", "grounds": "g"}]),
+        # 1 段目の出力の欠落
+        ("luna_verify", [{}]),
+        ("luna_verify", [{"candidates": ["11-xvi"], "reason": "r"}]),
+        ("luna", [{}]),
+        ("luna", [{"decision": "unknown", "candidates": [], "reason": "r"}]),
+        ("decisions", [{}]),
+    ],
+)
+def test_missing_output_or_verify_failure_is_marked(monkeypatch, decisions_down, mode, effects):
+    """2 段目の失敗や構造化出力の欠落を「違反なし」と確定しない"""
+    monkeypatch.setenv("DETECTION_MODE", mode)
+    result = run_moderation(_client(*effects), "test-model", POST)
+    assert result.error
+    assert POST not in result.error
+    assert result.is_violation is False
+
+
+def test_empty_content_is_marked(monkeypatch):
+    client = MagicMock()
+    client.chat.completions.create.return_value.choices = [MagicMock(message=MagicMock(content=""))]
+    monkeypatch.setenv("DETECTION_MODE", "luna_verify")
+    assert run_moderation(client, "test-model", POST).error
 
 
 # --- フラグ ---
@@ -178,10 +210,17 @@ def test_flag_off_new_message_keeps_current_behavior(monkeypatch, mocker, capsys
     assert [x for x in out.lines if x.get("result") == "not_violation"]
 
 
-def test_flag_off_failed_edit_keeps_current_behavior(monkeypatch, mocker, capsys):
-    """既定では、判定に失敗した編集でも違反が閉じる (従来の動きのまま)"""
+def test_flag_off_failed_edit_does_not_close_violation(monkeypatch, mocker, capsys):
+    """フラグが無効でも、判定に失敗した編集では違反を閉じず、管理者にも返信しない"""
     out = _run_flow(
         monkeypatch, mocker, capsys, kind="edited_message", flag=False, effects=[FAILURE]
     )
     assert not out.undetermined and not out.failures
+    assert [x for x in out.lines if x.get("result") == "skipped_undetermined"]
+    out.notion.mark_closed_by_edit.assert_not_called()
+    out.slack.chat_postMessage.assert_not_called()
+
+
+def test_flag_off_successful_edit_still_closes_violation(monkeypatch, mocker, capsys):
+    out = _run_flow(monkeypatch, mocker, capsys, kind="edited_message", flag=False, effects=[SAFE])
     out.notion.mark_closed_by_edit.assert_called_once_with("page-1")

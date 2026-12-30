@@ -492,21 +492,17 @@ class ViolationDetector:
 
         1回目は正解の条文を候補1位に挙げながら safe にすることがあるため、
         候補1位の条文だけを渡して該当性を yes/no で聞く。
-        例外は握って False（昇格しない）。確認が失敗しても1回目の判定に戻るだけで、
-        従来の挙動から悪化しない。
+        確認に失敗したら例外をそのまま上げる。False にすると「該当しない」と
+        区別できず、判定できていない投稿を safe として見逃すため。
         """
         if not candidate_ids:
             return False
         article = next((a for a in articles if a.get("id") == candidate_ids[0]), None)
         if not article:
             return False
-        try:
-            from .article_verifier import verify_article_applies
+        from .article_verifier import verify_article_applies
 
-            return verify_article_applies(self.client, self.judge_model, text, article)
-        except Exception as e:
-            logger.warning("Article verification failed: %s", e)
-            return False
+        return verify_article_applies(self.client, self.judge_model, text, article)
 
     def _judge_by_chat_pipeline(self, text: str, articles: list, verify: bool = False) -> dict:
         articles_text = _articles_text(articles)
@@ -551,6 +547,9 @@ class ViolationDetector:
             r = json.loads(content) if content else {}
 
             decision = r.get("decision")
+            if decision not in ("warn", "safe"):
+                # 出力の欠落を safe とみなさない。値は投稿の抜粋を含みうるので文言に入れない
+                raise ValueError("decision is missing or invalid in structured output")
             is_warn = (decision == "warn")
             step1_reason = r.get("reason", "")
 
