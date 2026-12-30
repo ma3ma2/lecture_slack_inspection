@@ -1,4 +1,4 @@
-"""Lambda D (app_remind): EventBridgeトリガーで 48h経過通知・削除検知"""
+"""Lambda D (app_remind): EventBridgeトリガーで 48h経過通知・削除検知・未通知の違反の回収"""
 
 import os
 from typing import Any
@@ -10,7 +10,7 @@ from common.notion_client import NotionClient
 from common.secret_manager import get_secret
 from common.health import write_health
 from .services.config import load_config
-from .services.reminder import process_reminders, process_deletion_check
+from .services.reminder import process_reminders, process_deletion_check, process_unnotified
 
 SERVICE = "app_remind"
 
@@ -55,9 +55,22 @@ def lambda_handler(event: dict, context: Any) -> dict:
             slack_clients=workspace_clients,
         )
 
+        # 回収だけの失敗で、上の処理まで失敗にしない
+        try:
+            recovery_stats = process_unnotified(
+                notion=notion,
+                slack_clients=workspace_clients,
+                notion_api_key=cfg.notion_api_key,
+                template_db_id=cfg.template_db_id,
+            )
+        except Exception as e:
+            log_error(ctx, action="recover_unnotified", error=e)
+            recovery_stats = {"errors": 1}
+
         elapsed_ms = total_timer.ms()
         log_info(ctx, action="completed", stats=stats,
                  deletion_stats=deletion_stats,
+                 recovery_stats=recovery_stats,
                  elapsed_ms=round(elapsed_ms, 1))
         emit_metric(ctx, "TotalLatencyMs", elapsed_ms, unit="Milliseconds")
 

@@ -31,6 +31,8 @@ class InspectEvent:
     event_ts: str | None = None
     previous_text: str | None = None
     editor_user_id: str | None = None
+    # スレッド返信なら親の ts。それ以外は None
+    thread_ts: str | None = None
 
 
 @dataclass(frozen=True)

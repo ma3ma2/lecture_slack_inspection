@@ -57,6 +57,7 @@ def parse_slack_message_event(body_json: dict, default_team_id: str = "") -> Ins
             user_id=str(ev.get("user", "") or ""),
             message_ts=str(ev.get("ts", "") or ""),
             text=text,
+            thread_ts=str(ev.get("thread_ts") or "") or None,
             event_ts=str(ev.get("event_ts", "") or "") or None,
         )
 
@@ -98,6 +99,7 @@ def parse_slack_message_event(body_json: dict, default_team_id: str = "") -> Ins
             message_ts=str(message.get("ts") or previous_message.get("ts") or ""),
             text=text,
             previous_text=previous_text,
+            thread_ts=str(message.get("thread_ts") or "") or None,
             editor_user_id=str((message.get("edited") or {}).get("user") or "") or None,
             event_ts=str(ev.get("event_ts", "") or "") or None,
         )

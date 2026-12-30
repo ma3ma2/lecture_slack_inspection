@@ -4,9 +4,9 @@ from typing import Any
 
 from common.observability import log_error
 from common.template_manager import get_template_options
+from common.violation_alert_ui import build_violation_alert_blocks
 
 from .slack_builder import encode_alert_button_value
-from .slack_ui import build_violation_alert_blocks
 from ..services.models import ModerationResult, SlackIdentity
 
 

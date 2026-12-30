@@ -14,11 +14,17 @@ from common.slack_utils import encode_alert_button_value
 from common.template_manager import (
     resolve_template, render_template, compose_message, get_template_options,
 )
+from common.violation_alert_ui import build_violation_alert_blocks
 from app_remind.components.slack_ui import build_48h_alert_blocks
 
 logger = logging.getLogger(__name__)
 
 TITLE_TRUNCATE_LEN = 50
+
+# 未通知の違反の回収。作成直後は Lambda A（上限 30 秒）が通知を送る前かもしれないので待つ
+UNNOTIFIED_MIN_AGE_MINUTES = 3
+UNNOTIFIED_MAX_AGE_HOURS = 24
+MAX_RECOVERIES_PER_RUN = 10
 
 
 class MessageState(Enum):
@@ -144,6 +150,18 @@ def _build_message(usage: str, fields: dict, notion_api_key: str = "", template_
     return compose_message(rendered)
 
 
+def _template_options(usage: str, notion_api_key: str, template_db_id: str) -> Optional[list[tuple[str, str]]]:
+    """プルダウンに出すテンプレートの選択肢。取得できなければ None（既定の文面になる）"""
+    if not notion_api_key or not template_db_id:
+        return None
+    try:
+        raw = get_template_options(notion_api_key, template_db_id)
+        return [(o["name"], o["page_id"]) for o in raw if o.get("usage") == usage]
+    except Exception as e:
+        logger.error("Failed to fetch %s template options: %s", usage, e)
+        return None
+
+
 def _send_48h_notification(
     slack: WebClient,
     notion: NotionClient,
@@ -161,16 +179,7 @@ def _send_48h_notification(
     admin_ts = fields["admin_message_ts"]
 
     # 再警告テンプレートの選択肢を取得
-    rewarn_options = None
-    if notion_api_key and template_db_id:
-        try:
-            raw = get_template_options(notion_api_key, template_db_id)
-            if raw:
-                rewarn_options = [
-                    (o["name"], o["page_id"]) for o in raw if o.get("usage") == "再警告"
-                ]
-        except Exception as e:
-            logger.error("Failed to fetch rewarn template options: %s", e)
+    rewarn_options = _template_options("再警告", notion_api_key, template_db_id)
 
     # 投稿リンクからchannel_id, message_tsを取得
     parsed = notion.parse_slack_link(fields.get("post_link"))
@@ -495,3 +504,117 @@ def process_deletion_check(
     return stats
 
 
+def _resend_alert(
+    slack: WebClient,
+    notion: NotionClient,
+    page: dict[str, Any],
+    fields: dict,
+    channel: str,
+    warning_options: Optional[list[tuple[str, str]]],
+) -> bool:
+    """違反の通知を送り直し、通知先を記録する"""
+    page_id = fields["page_id"]
+    origin_channel_id, origin_ts, _ = notion.parse_slack_link(fields["post_link"])
+    article_name = (
+        notion.get_article_name(fields["article_page_id"]) if fields.get("article_page_id") else None
+    )
+    alert = notion.extract_alert_fields(page)
+
+    blocks = build_violation_alert_blocks(
+        author_user_id=None,
+        author_display=fields.get("poster"),
+        origin_channel_id=origin_channel_id,
+        post_link=fields["post_link"],
+        post_ts=origin_ts,
+        post_text=fields.get("title", ""),
+        detection_method=alert["method"],
+        confidence=alert["confidence"],
+        rationale=alert["reason"],
+        guideline_article=article_name,
+        categories=alert["categories"],
+        button_value=encode_alert_button_value(
+            notion_page_id=page_id,
+            trace_id=f"recover:{page_id}",
+            origin_channel=origin_channel_id,
+            origin_ts=origin_ts,
+            article_id=article_name or "",
+        ),
+        warning_template_options=warning_options,
+    )
+    try:
+        sent_ts = slack.chat_postMessage(
+            channel=channel, text="〖違反検知アラート〗（再送）", blocks=blocks,
+        )["ts"]
+    except Exception as e:
+        logger.error("Failed to resend violation alert: %s", e)
+        return False
+
+    return bool(
+        notion.update_admin_notification(page_id, channel, sent_ts)
+    ) or _undo_unless_recorded(
+        slack, notion, page_id, channel, sent_ts,
+        is_recorded=lambda p: bool(NotionClient.extract_reminder_fields(p)["admin_message_ts"]),
+    )
+
+
+def process_unnotified(
+    notion: NotionClient,
+    slack_clients: Optional[dict[str, WebClient]] = None,
+    notion_api_key: str = "",
+    template_db_id: str = "",
+) -> dict[str, int]:
+    """通知が届いていない 未対応 の違反を回収し、管理chに送り直す。
+
+    Lambda A が記録のあとで通知の送信に失敗すると、記録だけが残って誰も気づけない。
+    失敗したら次回にやり直す。1 回の件数には上限を置き、残りは次回に回す。
+    """
+    stats: dict[str, int] = {
+        "queried": 0,
+        "resent": 0,
+        "skipped_deleted": 0,
+        "skipped_no_link": 0,
+        "skipped_no_client": 0,
+        "errors": 0,
+    }
+
+    pages = notion.query_unnotified(UNNOTIFIED_MIN_AGE_MINUTES, UNNOTIFIED_MAX_AGE_HOURS)
+    stats["queried"] = len(pages)
+    if not pages:
+        return stats
+    logger.info("Found %d unnotified violations", len(pages))
+    warning_options = _template_options("警告", notion_api_key, template_db_id)
+
+    for page in pages[:MAX_RECOVERIES_PER_RUN]:
+        fields = notion.extract_reminder_fields(page)
+        page_id: str = fields["page_id"]
+        team_id = fields.get("team_id")
+
+        parsed = notion.parse_slack_link(fields["post_link"])
+        if not parsed:
+            logger.error("Cannot recover without post_link: %s", page_id)
+            stats["skipped_no_link"] += 1
+            continue
+        channel_id, message_ts, workspace = parsed
+        client = _resolve_slack_client(workspace, slack_clients or {}, team_id=team_id)
+        if client is None:
+            stats["skipped_no_client"] += 1
+            continue
+
+        state = check_message_exists(
+            client, channel_id, message_ts, notion.parse_slack_thread_ts(fields["post_link"]),
+        )
+        if state is MessageState.DELETED:
+            stats["skipped_deleted"] += 1
+            continue
+        alert_channel = _installation_param(team_id, "alert_channel_id") if team_id else ""
+        if state is MessageState.UNKNOWN or not alert_channel:
+            logger.error("Cannot recover now, retry next run: %s", page_id)
+            stats["errors"] += 1
+            continue
+
+        if _resend_alert(client, notion, page, fields, alert_channel, warning_options):
+            stats["resent"] += 1
+        else:
+            stats["errors"] += 1
+
+    return stats

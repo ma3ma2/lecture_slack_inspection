@@ -81,6 +81,30 @@ def _resolve_article_display_name(
     return article_display_name
 
 
+def _get_post_link(context: Any, slack_client: Any, inspect_event: InspectEvent) -> str:
+    """投稿のリンクを取得する。取得できなければ、チャンネル ID と ts から組み立てる。
+
+    定期処理はリンクから投稿の場所を読むため、取得の失敗で記録や通知を止めず、空にもしない。
+    """
+    try:
+        link = slack_client.chat_getPermalink(
+            channel=inspect_event.channel_id,
+            message_ts=inspect_event.message_ts,
+        ).get("permalink")
+        if link:
+            return link
+    except Exception as e:
+        log_error(context, action="fetch_permalink", error=e)
+
+    link = (
+        f"https://slack.com/archives/{inspect_event.channel_id}"
+        f"/p{inspect_event.message_ts.replace('.', '')}"
+    )
+    if inspect_event.thread_ts and inspect_event.thread_ts != inspect_event.message_ts:
+        link += f"?thread_ts={inspect_event.thread_ts}&cid={inspect_event.channel_id}"
+    return link
+
+
 # API の例外の文言は入力 (投稿本文やプロンプト) の抜粋を含むことがあるため、先頭だけをログに残す
 _MAX_LOGGED_ERROR_CHARS = 200
 
@@ -128,11 +152,7 @@ def _create_violation_record_and_alert(
         log_info(context, action="duplicate_skip", message_ts=inspect_event.message_ts)
         return {"statusCode": 200, "body": "duplicate"}
 
-    permalink_resp = slack_client.chat_getPermalink(
-        channel=inspect_event.channel_id,
-        message_ts=inspect_event.message_ts,
-    )
-    post_link = permalink_resp.get("permalink")
+    post_link = _get_post_link(context, slack_client, inspect_event)
 
     notion_page_id = notion.create_violation_log(
         post_content=inspect_event.text,
@@ -150,6 +170,14 @@ def _create_violation_record_and_alert(
         message_ts=inspect_event.message_ts,
         team_id=inspect_event.team_id,
     )
+    if not notion_page_id:
+        # 記録が無いと、ボタンを押しても状態を追えない。通知は送らず、失敗として残す
+        log(
+            "ERROR", context, action="notion_page_created", result="fail",
+            channel_id=inspect_event.channel_id, message_ts=inspect_event.message_ts,
+        )
+        emit_metric(context, "ViolationRecordFailure", 1)
+        return {"statusCode": 200, "body": "error_handled"}
     log_info(context, action="notion_page_created", page_id=notion_page_id)
 
     article_display_name = _resolve_article_display_name(
@@ -174,12 +202,17 @@ def _create_violation_record_and_alert(
         result=result,
     )
 
-    if notion_page_id and alert_resp.get("ok"):
-        notion.update_admin_notification(
-            notion_page_id,
-            admin_channel_id=cfg.alert_private_channel_id,
-            admin_message_ts=alert_resp["ts"],
-        )
+    destination = {
+        "admin_channel_id": cfg.alert_private_channel_id,
+        "admin_message_ts": alert_resp["ts"],
+    }
+    # 通知先が残らないと、定期処理が未通知とみなして送り直すため、1 回だけやり直す
+    if not (
+        notion.update_admin_notification(notion_page_id, **destination)
+        or notion.update_admin_notification(notion_page_id, **destination)
+    ):
+        log("ERROR", context, action="save_admin_notification", result="fail", page_id=notion_page_id)
+        return {"statusCode": 200, "body": "error_handled"}
 
     log_info(context, action="alert_sent", result="success", page_id=notion_page_id)
     return {"statusCode": 200, "body": "ok"}
