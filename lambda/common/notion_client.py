@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 _NOTION_API_BASE = "https://api.notion.com/v1"
 _SLACK_LINK_PATTERN = re.compile(r"slack\.com/archives/([A-Z0-9]+)/p(\d+)")
 _SLACK_WORKSPACE_PATTERN = re.compile(r"https://([^.]+)\.slack\.com/")
+_SLACK_THREAD_TS_PATTERN = re.compile(r"[?&]thread_ts=(\d+\.\d+)")
 
 
 class NotionClient:
@@ -395,6 +396,14 @@ class NotionClient:
         ws_match = _SLACK_WORKSPACE_PATTERN.search(url)
         workspace = ws_match.group(1) if ws_match else None
         return channel_id, message_ts, workspace
+
+    @staticmethod
+    def parse_slack_thread_ts(url: Optional[str]) -> Optional[str]:
+        """スレッド返信のパーマリンクから親の ts を取り出す（返信でなければ None）"""
+        if not url:
+            return None
+        match = _SLACK_THREAD_TS_PATTERN.search(url)
+        return match.group(1) if match else None
 
     @staticmethod
     def extract_reminder_fields(page: dict[str, Any]) -> dict[str, Any]:
