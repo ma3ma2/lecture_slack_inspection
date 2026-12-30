@@ -73,6 +73,12 @@ def parse_slack_message_event(body_json: dict, default_team_id: str = "") -> Ins
             )
             return None
 
+        # 返信の付いた投稿を削除すると、本文が定型文に置き換わった編集として届く。
+        # 編集として扱うと「違反ではなくなった」と誤って知らせるため、削除を検知する Lambda D に任せる
+        if message.get("subtype") == "tombstone":
+            logger.info("parse_slack_message_event skipped: reason=tombstone")
+            return None
+
         text = _clean_text(message.get("text"))
         previous_text = _clean_text(previous_message.get("text"))
         if not text:
