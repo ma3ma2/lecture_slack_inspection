@@ -140,7 +140,7 @@ def _channel_hint_from_query(qs: dict[str, Any]) -> str | None:
     return raw
 
 
-def _revoke_token(token: str) -> None:
+def _revoke_token(token: str | None) -> None:
     if not token:
         return
     try:
@@ -286,8 +286,12 @@ def _handle_callback(event: dict[str, Any], context: Any) -> dict:
     alert_channel_id = (state_payload.get("channel") or "").strip() or None
 
     if not team_id or not access_token:
-        log_info(context, action="oauth_payload_error", result="fail", payload=payload)
-        return _html(500, "OAuth payload missing team_id or access_token")
+        # 組織単位のインストールなどでは team が無くてもトークンは発行されている。
+        # 値はログに出さず、使わないトークンは失効させる
+        _revoke_token(access_token)
+        _revoke_token((payload.get("authed_user") or {}).get("access_token"))
+        log_info(context, action="oauth_payload_error", result="fail", payload_keys=sorted(payload))
+        return _html(500, "Slack OAuth response is incomplete. The app was not installed.")
 
     expected_team = state_payload.get("team")
     if allowed and team_id not in allowed:
