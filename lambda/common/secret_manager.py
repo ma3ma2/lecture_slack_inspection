@@ -74,6 +74,7 @@ def get_secret_no_cache(secret_name_env_key: str) -> str:
 def put_secure_parameter(param_name:str, value:str) -> None:
     """
     SSM Parameter StoreにSecureStringとしてパラメータを保存する
+    失敗時は ParameterStoreError を送出する（保存できていないのに完了と扱わせないため）
     """
     try:
         _ssm.put_parameter(
@@ -82,9 +83,9 @@ def put_secure_parameter(param_name:str, value:str) -> None:
             Type="SecureString",
             Overwrite=True
         )
-        _secrets_cache.clear()
-        print(f"Parameter {param_name} has been stored successfully.")
     except Exception as e:
-        print(f"Failed to store parameter {param_name}: {e}")
+        raise ParameterStoreError("put_parameter", e) from None
+    _secrets_cache.clear()
+    print(f"Parameter {param_name} has been stored successfully.")
 
 

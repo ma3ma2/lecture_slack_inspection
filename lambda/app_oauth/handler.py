@@ -176,7 +176,11 @@ def _send_test_notification(context: Any, access_token: str, channel_id: str) ->
 
 def _save_installation(context: Any, prefix: str, team_id: str,
                        access_token: str, alert_channel_id: str | None) -> None:
-    """OAuthトークンとインストール情報をSSMに保存"""
+    """OAuthトークンとインストール情報をSSMに保存
+
+    保存に失敗したら例外で中止する。このときトークンは失効させない（入れ直しの場合、
+    稼働中のインストールが使っているトークンまで無効になるおそれがあるため）。
+    """
     put_secure_parameter(f"{prefix}/{team_id}/bot_token", access_token)
     if alert_channel_id:
         put_secure_parameter(f"{prefix}/{team_id}/alert_channel_id", alert_channel_id)
