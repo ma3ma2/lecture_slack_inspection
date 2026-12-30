@@ -15,6 +15,7 @@ import requests
 
 from common.secret_manager import get_secret, put_secure_parameter, get_secret_no_cache
 from common.observability import build_context, log_info, log_error
+from common.team_allowlist import parse_team_ids
 
 SERVICE = "app_oauth"
 
@@ -87,16 +88,11 @@ def _oauth_state_secret() -> str:
 
 
 def _allowed_team_ids() -> set[str]:
-    raw = (get_secret_no_cache("OAUTH_ALLOWED_TEAM_IDS_PARAM_NAME") or "").strip()
-    if not raw:
-        return set()
-    if raw.startswith("["):
-        try:
-            values = json.loads(raw)
-            return {str(x).strip() for x in values if str(x).strip()}
-        except Exception:
-            pass
-    return {x.strip() for x in raw.split(",") if x.strip()}
+    """
+    インストールを許可する team_id。空集合は「制限なし」。
+    読み取りに失敗したときは「制限なし」と区別するため例外を送出する。
+    """
+    return parse_team_ids(get_secret_no_cache("OAUTH_ALLOWED_TEAM_IDS_PARAM_NAME"))
 
 
 def _bot_scopes() -> str:
@@ -144,15 +140,20 @@ def _channel_hint_from_query(qs: dict[str, Any]) -> str | None:
     return raw
 
 
-def _revoke_token(token: str) -> None:
+def _revoke_token(token: str | None) -> None:
     if not token:
         return
     try:
-        requests.post(
+        resp = requests.post(
             "https://slack.com/api/auth.revoke",
             headers={"Authorization": f"Bearer {token}"},
             timeout=10,
-        ).raise_for_status()
+        )
+        resp.raise_for_status()
+        # Slack は失効できなくても HTTP 200 で ok: false を返す。残すのはエラーコードだけ
+        result = resp.json()
+        if not result.get("ok"):
+            raise RuntimeError(str(result.get("error", "unknown_error")))
     except Exception as e:
         log_error(build_context({}, {}, service=SERVICE), action="token_revoke_failed", error=e)
 
@@ -180,7 +181,11 @@ def _send_test_notification(context: Any, access_token: str, channel_id: str) ->
 
 def _save_installation(context: Any, prefix: str, team_id: str,
                        access_token: str, alert_channel_id: str | None) -> None:
-    """OAuthトークンとインストール情報をSSMに保存"""
+    """OAuthトークンとインストール情報をSSMに保存
+
+    保存に失敗したら例外で中止する。このときトークンは失効させない（入れ直しの場合、
+    稼働中のインストールが使っているトークンまで無効になるおそれがあるため）。
+    """
     put_secure_parameter(f"{prefix}/{team_id}/bot_token", access_token)
     if alert_channel_id:
         put_secure_parameter(f"{prefix}/{team_id}/alert_channel_id", alert_channel_id)
@@ -259,6 +264,9 @@ def _handle_callback(event: dict[str, Any], context: Any) -> dict:
     if not redirect_uri:
         return _html(400, "Missing redirect_uri in state")
 
+    # 許可リストを読めなければここで例外になり、トークンを発行させずに拒否する
+    allowed = _allowed_team_ids()
+
     resp = requests.post(
         "https://slack.com/api/oauth.v2.access",
         data={
@@ -283,11 +291,16 @@ def _handle_callback(event: dict[str, Any], context: Any) -> dict:
     alert_channel_id = (state_payload.get("channel") or "").strip() or None
 
     if not team_id or not access_token:
-        log_info(context, action="oauth_payload_error", result="fail", payload=payload)
-        return _html(500, "OAuth payload missing team_id or access_token")
+        # 組織単位のインストールなどでは team が無くてもトークンは発行されている。
+        # 値はログに出さず、使わないトークンは失効させる
+        _revoke_token(access_token)
+        authed_user = payload.get("authed_user")
+        if isinstance(authed_user, dict):
+            _revoke_token(authed_user.get("access_token"))
+        log_info(context, action="oauth_payload_error", result="fail", payload_keys=sorted(payload))
+        return _html(500, "Slack OAuth response is incomplete. The app was not installed.")
 
     expected_team = state_payload.get("team")
-    allowed = _allowed_team_ids()
     if allowed and team_id not in allowed:
         _revoke_token(access_token)
         log_info(context,

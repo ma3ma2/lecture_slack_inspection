@@ -100,7 +100,7 @@ Slack 投稿監視 Bot の AWS 構成記録と、ゼロから再構築（復旧�
 | `/slack/client/id` | Slack App Client ID（OAuth） | `SlackClientIdParamName` |
 | `/slack/client/secret` | Slack App Client Secret（OAuth） | `SlackClientSecretParamName` |
 | `/slack/oauth/state` | OAuth state 検証用シークレット | `OAuthStateSecretParamName` |
-| `/slack/oauth/allowed_team_ids` | インストール許可する team_id（カンマ区切り） | `OAuthAllowedTeamIdsParamName` |
+| `/slack/oauth/allowed_team_ids` | インストール許可する team_id（カンマ区切り、または JSON 配列）。制限しない場合は `[]` を入れる（パラメータが無い・読めないときは全ワークスペースを拒否） | `OAuthAllowedTeamIdsParamName` |
 | `/openai/api/key` | OpenAI API キー | `OpenAIApiKeyParamName` |
 | `/notion/api/key` | Notion インテグレーションキー | `NotionApiKeyParamName` |
 

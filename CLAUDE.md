@@ -83,6 +83,10 @@ Status lifecycle: `未対応` → `警告済み` → `期限超過` → `再警�
 
 `tests/conftest.py` injects all required env vars via `autouse` fixture and provides `mock_external_services` (mocks SignatureVerifier, WebClient, OpenAI, NotionClient, secret_manager). The `lambda/` directory is added to `sys.path` so handlers import directly. Contract fixtures live in `contracts/fixtures/`.
 
+## PR completion comments
+
+End the completion comment on a PR with a `## 補足（PR 本文に書いていないこと）` section: reasons for decisions, test scope, what has not been verified in the real environment, remaining issues, and what you want the reviewer to check (any number of items). Facts verified in the real environment do not go on GitHub; list them as bullets under `## Genspark へ転記（GitHub に出さない）` at the end of the terminal reply, as presence, counts or masked forms only, never the values. Secrets (token values, API keys), DB IDs, account IDs and ARNs are never written anywhere, neither on GitHub nor in the terminal reply.
+
 ## Key files
 
 - `lambda/app_inspect/services/violation_detector.py` — full-articles LLM judge (read its module docstring before changing detection)
