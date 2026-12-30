@@ -178,10 +178,17 @@ def test_flag_off_new_message_keeps_current_behavior(monkeypatch, mocker, capsys
     assert [x for x in out.lines if x.get("result") == "not_violation"]
 
 
-def test_flag_off_failed_edit_keeps_current_behavior(monkeypatch, mocker, capsys):
-    """既定では、判定に失敗した編集でも違反が閉じる (従来の動きのまま)"""
+def test_flag_off_failed_edit_does_not_close_violation(monkeypatch, mocker, capsys):
+    """フラグが無効でも、判定に失敗した編集では違反を閉じず、管理者にも返信しない"""
     out = _run_flow(
         monkeypatch, mocker, capsys, kind="edited_message", flag=False, effects=[FAILURE]
     )
     assert not out.undetermined and not out.failures
+    assert [x for x in out.lines if x.get("result") == "skipped_undetermined"]
+    out.notion.mark_closed_by_edit.assert_not_called()
+    out.slack.chat_postMessage.assert_not_called()
+
+
+def test_flag_off_successful_edit_still_closes_violation(monkeypatch, mocker, capsys):
+    out = _run_flow(monkeypatch, mocker, capsys, kind="edited_message", flag=False, effects=[SAFE])
     out.notion.mark_closed_by_edit.assert_called_once_with("page-1")

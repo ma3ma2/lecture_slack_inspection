@@ -227,8 +227,11 @@ def handle_edited_message(
 ) -> dict:
     result = moderate_text(inspect_event.text)
 
-    # 判定できていないのに「修正された」とみなして、対応中の違反を閉じないようにする
-    if _record_if_undetermined(context, cfg, inspect_event, result):
+    # 判定できていないのに「修正された」とみなして、対応中の違反を閉じないようにする。
+    # 記録するかどうかはフラグに従うが、閉じないことはフラグに関係なく守る
+    if isinstance(result.error, str) and result.error:
+        if not _record_if_undetermined(context, cfg, inspect_event, result):
+            log_info(context, action="edit_judge", result="skipped_undetermined")
         return {"statusCode": 200, "body": "ok"}
 
     existing_page = notion.find_violation_by_message_ts(inspect_event.message_ts)

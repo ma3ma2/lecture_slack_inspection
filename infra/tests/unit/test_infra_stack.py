@@ -90,8 +90,19 @@ def test_lambda_a_receives_detection_settings():
     assert env["LLM_PROVIDER"] == {"Ref": "LLMProvider"}
     assert env["DETECTION_MODE"] == {"Ref": "DetectionMode"}
     # AWS_REGION は Lambda の予約済み環境変数なので、設定するとデプロイに失敗する
-    for name in ("AWS_REGION", "BEDROCK_MODEL_ID", "RECORD_DETECTION_FAILURE"):
+    for name in ("AWS_REGION", "BEDROCK_MODEL_ID"):
         assert name not in env
+
+
+def test_detection_failure_recording_is_enabled_by_default():
+    """判定不能を「違反なし」と分けて記録する設定が、既定で有効になっていることを確認"""
+    _make_template().has_parameter("RecordDetectionFailure", {
+        "Type": "String",
+        "Default": "true",
+        "AllowedValues": ["true", "false"],
+    })
+    env = _lambda_environment("app_inspect")
+    assert env["RECORD_DETECTION_FAILURE"] == {"Ref": "RecordDetectionFailure"}
 
 
 def test_lambda_e_detection_mode_is_fixed_to_auto():
