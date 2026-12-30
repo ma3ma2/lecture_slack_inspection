@@ -178,6 +178,7 @@ def test_48h_template_select_is_unchanged_with_templates(mocker):
 def test_rewarn_with_default_option_uses_fallback_and_writes_no_relation(
     alert_env, load_contract_fixture, to_apigw_form_event
 ):
+    alert_env.notion.get_status.return_value = "期限超過"
     event = _click(
         load_contract_fixture, to_apigw_form_event,
         "rewarn_violation", DEFAULT_TEMPLATE_OPTION_VALUE,

@@ -1,7 +1,7 @@
 import logging
 import re
 import requests
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Any
 
 logger = logging.getLogger(__name__)
@@ -287,6 +287,29 @@ class NotionClient:
             logger.error(f"Page update failed for {page_id}: {e}")
             return False
 
+    def get_page(self, page_id: str) -> Optional[dict[str, Any]]:
+        """ページの現在の内容を取得する。取得できなければ None"""
+        try:
+            resp = requests.get(f"{_NOTION_API_BASE}/pages/{page_id}", headers=self.headers, timeout=5)
+            if not resp.ok:
+                logger.error("Page fetch failed for %s: %s", page_id, resp.status_code)
+                return None
+            return resp.json()
+        except Exception as e:
+            logger.error("Page fetch failed for %s: %s", page_id, e)
+            return None
+
+    def get_status(self, page_id: str) -> Optional[str]:
+        """対応ステータスの現在値を返す。未設定なら空文字、取得できなければ None"""
+        page = self.get_page(page_id)
+        return None if page is None else self.extract_status(page)
+
+    @staticmethod
+    def extract_status(page: dict[str, Any]) -> str:
+        """ページから対応ステータスを取り出す。未設定なら空文字"""
+        select = (page.get("properties", {}).get("対応ステータス") or {}).get("select") or {}
+        return select.get("name") or ""
+
     def update_status(
         self,
         page_id: str,
@@ -320,6 +343,28 @@ class NotionClient:
                 {"property": "対応ステータス", "select": {"equals": "警告済み"}},
                 {"property": "対応ステータス", "select": {"equals": "期限超過"}},
                 {"property": "対応ステータス", "select": {"equals": "再警告済み"}},
+            ]
+        })
+
+    def query_unnotified(self, min_age_minutes: int, max_age_hours: int) -> list[dict[str, Any]]:
+        """違反の通知が管理chに届いていない 未対応 のレコードを取得する。
+
+        通知しない一括判定（バッチLLM）の記録、処理中かもしれない直後の記録、古い記録は除く。
+        """
+        now = datetime.now(timezone.utc)
+        return self._query({
+            "and": [
+                {"property": "対応ステータス", "select": {"equals": "未対応"}},
+                {"property": "通知メッセージTS", "rich_text": {"is_empty": True}},
+                {"property": "検出方法", "select": {"does_not_equal": "バッチLLM"}},
+                {
+                    "timestamp": "created_time",
+                    "created_time": {"on_or_before": (now - timedelta(minutes=min_age_minutes)).isoformat()},
+                },
+                {
+                    "timestamp": "created_time",
+                    "created_time": {"on_or_after": (now - timedelta(hours=max_age_hours)).isoformat()},
+                },
             ]
         })
 
@@ -447,6 +492,23 @@ class NotionClient:
             "rewarn_template_page_id": rewarn_template_page_id,
             "admin_channel_id": admin_channel_id,
             "admin_message_ts": admin_message_ts,
+        }
+
+    @staticmethod
+    def extract_alert_fields(page: dict[str, Any]) -> dict[str, Any]:
+        """違反の通知を作り直すためのフィールドを抽出（extract_reminder_fields に無いもの）"""
+        props = page.get("properties", {})
+
+        def _select(name: str) -> str:
+            return ((props.get(name) or {}).get("select") or {}).get("name") or ""
+
+        reason = (props.get("違反理由") or {}).get("rich_text") or []
+        categories = (props.get("違反カテゴリ") or {}).get("multi_select") or []
+        return {
+            "reason": "".join(t.get("plain_text", "") for t in reason),
+            "method": _select("検出方法"),
+            "confidence": (props.get("信頼度") or {}).get("number"),
+            "categories": [c["name"] for c in categories if c.get("name")],
         }
 
     @staticmethod

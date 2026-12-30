@@ -7,6 +7,7 @@ from common.observability import emit_metric, log, log_error, log_info
 
 from ..components.slack_identity import resolve_slack_identity
 from ..components.slack_notifier import (
+    send_edit_close_failed_reply,
     send_edit_closed_reply,
     send_edit_still_violation_reply,
     send_new_violation_alert,
@@ -80,6 +81,30 @@ def _resolve_article_display_name(
     return article_display_name
 
 
+def _get_post_link(context: Any, slack_client: Any, inspect_event: InspectEvent) -> str:
+    """投稿のリンクを取得する。取得できなければ、チャンネル ID と ts から組み立てる。
+
+    定期処理はリンクから投稿の場所を読むため、取得の失敗で記録や通知を止めず、空にもしない。
+    """
+    try:
+        link = slack_client.chat_getPermalink(
+            channel=inspect_event.channel_id,
+            message_ts=inspect_event.message_ts,
+        ).get("permalink")
+        if link:
+            return link
+    except Exception as e:
+        log_error(context, action="fetch_permalink", error=e)
+
+    link = (
+        f"https://slack.com/archives/{inspect_event.channel_id}"
+        f"/p{inspect_event.message_ts.replace('.', '')}"
+    )
+    if inspect_event.thread_ts and inspect_event.thread_ts != inspect_event.message_ts:
+        link += f"?thread_ts={inspect_event.thread_ts}&cid={inspect_event.channel_id}"
+    return link
+
+
 # API の例外の文言は入力 (投稿本文やプロンプト) の抜粋を含むことがあるため、先頭だけをログに残す
 _MAX_LOGGED_ERROR_CHARS = 200
 
@@ -114,6 +139,7 @@ def _create_violation_record_and_alert(
     slack_client: Any,
     notion: NotionClient,
     result: ModerationResult,
+    failures: list[str],
 ) -> dict:
     identity = resolve_slack_identity(
         context=context,
@@ -127,11 +153,7 @@ def _create_violation_record_and_alert(
         log_info(context, action="duplicate_skip", message_ts=inspect_event.message_ts)
         return {"statusCode": 200, "body": "duplicate"}
 
-    permalink_resp = slack_client.chat_getPermalink(
-        channel=inspect_event.channel_id,
-        message_ts=inspect_event.message_ts,
-    )
-    post_link = permalink_resp.get("permalink")
+    post_link = _get_post_link(context, slack_client, inspect_event)
 
     notion_page_id = notion.create_violation_log(
         post_content=inspect_event.text,
@@ -149,6 +171,15 @@ def _create_violation_record_and_alert(
         message_ts=inspect_event.message_ts,
         team_id=inspect_event.team_id,
     )
+    if not notion_page_id:
+        # 記録が無いと、ボタンを押しても状態を追えない。通知は送らず、失敗として残す
+        log(
+            "ERROR", context, action="notion_page_created", result="fail",
+            channel_id=inspect_event.channel_id, message_ts=inspect_event.message_ts,
+        )
+        emit_metric(context, "ViolationRecordFailure", 1)
+        failures.append("違反ログの作成に失敗")
+        return {"statusCode": 200, "body": "error_handled"}
     log_info(context, action="notion_page_created", page_id=notion_page_id)
 
     article_display_name = _resolve_article_display_name(
@@ -173,12 +204,18 @@ def _create_violation_record_and_alert(
         result=result,
     )
 
-    if notion_page_id and alert_resp.get("ok"):
-        notion.update_admin_notification(
-            notion_page_id,
-            admin_channel_id=cfg.alert_private_channel_id,
-            admin_message_ts=alert_resp["ts"],
-        )
+    destination = {
+        "admin_channel_id": cfg.alert_private_channel_id,
+        "admin_message_ts": alert_resp["ts"],
+    }
+    # 通知先が残らないと、定期処理が未通知とみなして送り直すため、1 回だけやり直す
+    if not (
+        notion.update_admin_notification(notion_page_id, **destination)
+        or notion.update_admin_notification(notion_page_id, **destination)
+    ):
+        log("ERROR", context, action="save_admin_notification", result="fail", page_id=notion_page_id)
+        failures.append("通知先の保存に失敗")
+        return {"statusCode": 200, "body": "error_handled"}
 
     log_info(context, action="alert_sent", result="success", page_id=notion_page_id)
     return {"statusCode": 200, "body": "ok"}
@@ -192,8 +229,13 @@ def handle_new_message(
     slack_client: Any,
     notion: NotionClient,
     moderate_text: Callable[[str], ModerationResult],
+    failures: list[str] | None = None,
 ) -> dict:
+    """failures を渡すと、握って 200 を返した失敗の種類を追加する（ヘルスの判定に使う）"""
+    failures = failures if failures is not None else []
     result = moderate_text(inspect_event.text)
+    if isinstance(result.error, str) and result.error:
+        failures.append("判定不能")
 
     if _record_if_undetermined(context, cfg, inspect_event, result):
         return {"statusCode": 200, "body": "ok"}
@@ -210,9 +252,11 @@ def handle_new_message(
             slack_client=slack_client,
             notion=notion,
             result=result,
+            failures=failures,
         )
     except Exception as e:
         log_error(context, action="external_service_call", error=e)
+        failures.append(f"記録・通知の処理に失敗: {type(e).__name__}")
         return {"statusCode": 200, "body": "error_handled"}
 
 
@@ -224,8 +268,13 @@ def handle_edited_message(
     slack_client: Any,
     notion: NotionClient,
     moderate_text: Callable[[str], ModerationResult],
+    failures: list[str] | None = None,
 ) -> dict:
+    """failures を渡すと、握って 200 を返した失敗の種類を追加する（ヘルスの判定に使う）"""
+    failures = failures if failures is not None else []
     result = moderate_text(inspect_event.text)
+    if isinstance(result.error, str) and result.error:
+        failures.append("判定不能")
 
     # 判定できていないのに「修正された」とみなして、対応中の違反を閉じないようにする。
     # 記録するかどうかはフラグに従うが、閉じないことはフラグに関係なく守る
@@ -260,9 +309,11 @@ def handle_edited_message(
                 slack_client=slack_client,
                 notion=notion,
                 result=result,
+                failures=failures,
             )
         except Exception as e:
             log_error(context, action="external_service_call", error=e)
+            failures.append(f"記録・通知の処理に失敗: {type(e).__name__}")
             return {"statusCode": 200, "body": "error_handled"}
 
     assert existing_page is not None
@@ -290,8 +341,22 @@ def handle_edited_message(
 
     if decision.action == "close_by_edit":
         page_id = existing_page.get("id")
-        if isinstance(page_id, str) and page_id:
-            notion.mark_closed_by_edit(page_id)
+        closed = isinstance(page_id, str) and page_id and notion.mark_closed_by_edit(page_id)
+        if not closed:
+            log(
+                "ERROR", context, action="edit_judge", result="close_failed",
+                page_id=page_id, status=decision.current_status,
+            )
+            failures.append("対応終了への更新に失敗")
+            # 編集イベントは再送されず、自動では閉じ直せないので、人に知らせる
+            if admin_channel_id and admin_message_ts:
+                send_edit_close_failed_reply(
+                    slack_client=slack_client,
+                    admin_channel_id=admin_channel_id,
+                    admin_message_ts=admin_message_ts,
+                    post_link=saved_post_link,
+                )
+            return {"statusCode": 200, "body": "error_handled"}
 
         if admin_channel_id and admin_message_ts:
             send_edit_closed_reply(

@@ -4,9 +4,9 @@ from typing import Any
 
 from common.observability import log_error
 from common.template_manager import get_template_options
+from common.violation_alert_ui import build_violation_alert_blocks
 
 from .slack_builder import encode_alert_button_value
-from .slack_ui import build_violation_alert_blocks
 from ..services.models import ModerationResult, SlackIdentity
 
 
@@ -120,6 +120,25 @@ def send_edit_still_violation_reply(
         thread_ts=admin_message_ts,
         text=(
             "投稿が編集されました。"
+            f"{link_line}"
+        ),
+    )
+
+
+def send_edit_close_failed_reply(
+    *,
+    slack_client: Any,
+    admin_channel_id: str,
+    admin_message_ts: str,
+    post_link: str | None,
+) -> None:
+    link_line = f"\n投稿リンク: {post_link}" if post_link else ""
+    slack_client.chat_postMessage(
+        channel=admin_channel_id,
+        thread_ts=admin_message_ts,
+        text=(
+            "⚠️ 投稿が編集され、違反ではなくなりましたが、Notion を「対応終了」に更新できませんでした。"
+            "Notion のステータスを手動で更新してください。"
             f"{link_line}"
         ),
     )

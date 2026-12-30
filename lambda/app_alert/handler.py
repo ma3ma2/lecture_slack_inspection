@@ -15,6 +15,8 @@ from .services.actions import (
     handle_dismiss_violation,
     handle_rewarn_violation,
     handle_close_violation,
+    handle_retry_record,
+    RETRY_RECORD_ACTION_ID,
 )
 
 SERVICE = "app_alert"
@@ -39,6 +41,9 @@ _ACTION_HANDLERS = {
     "close_violation": lambda ctx, slack, notion, rid, rname, cfg: handle_close_violation(
         context=ctx, slack=slack, notion=notion,
         responder_id=rid, responder_name=rname,
+    ),
+    RETRY_RECORD_ACTION_ID: lambda ctx, slack, notion, rid, rname, cfg: handle_retry_record(
+        context=ctx, slack=slack, notion=notion, responder_id=rid,
     ),
 }
 

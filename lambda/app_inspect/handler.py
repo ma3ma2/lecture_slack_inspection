@@ -182,6 +182,8 @@ def lambda_handler(event: dict, context: Any) -> dict:
         )
         moderate_text = _build_moderation_executor(context, cfg, notion, team_id, aws_context)
 
+        # 本体が握った失敗の種類。Slack への応答は 200 のままなので、ヘルスはこれで判定する
+        failures: list[str] = []
         if inspect_event.kind == "new_message":
             response = handle_new_message(
                 context=context,
@@ -190,6 +192,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
                 slack_client=slack_client,
                 notion=notion,
                 moderate_text=moderate_text,
+                failures=failures,
             )
         else:
             response = handle_edited_message(
@@ -199,10 +202,14 @@ def lambda_handler(event: dict, context: Any) -> dict:
                 slack_client=slack_client,
                 notion=notion,
                 moderate_text=moderate_text,
+                failures=failures,
             )
 
         emit_metric(context, "TotalLatencyMs", total_timer.ms(), unit="Milliseconds")
-        write_health(SERVICE, "正常", notion_api_key=cfg.notion_api_key)
+        if failures:
+            write_health(SERVICE, "エラー", " / ".join(failures), notion_api_key=cfg.notion_api_key)
+        else:
+            write_health(SERVICE, "正常", notion_api_key=cfg.notion_api_key)
         return response
 
     except Exception as e:
