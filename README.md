@@ -59,7 +59,8 @@
 
 ```bash
 pip install -r requirements.txt
-pytest tests/                       # 336 passed
+python -m pytest tests/             # 610 passed
+python -m pytest infra/tests        # 16 passed
 
 export AWS_PROFILE=<your-profile>
 aws sso login --profile "$AWS_PROFILE"
@@ -69,6 +70,16 @@ python evals/adapt_dataset.py ...
 python evals/run_baseline.py --gold data/eval/dev.jsonl --out reports/pred_dev.jsonl --mode bedrock_verify
 python evals/eval_report.py --gold data/eval/dev.jsonl --pred reports/pred_dev.jsonl
 python evals/counts_report.py --gold data/eval/dev.jsonl --pred reports/pred_dev.jsonl
+```
+
+### デプロイ
+
+GitHub Actions の `deploy` ワークフローは secrets 未設定のため使っていません（CI はテスト・CDK の合成・評価回帰の3本を回します）。デプロイは手元の AWS SSO から CDK で行います。
+
+```bash
+export AWS_PROFILE=<your-profile>
+aws sso login --profile "$AWS_PROFILE"
+cd infra && npx cdk deploy
 ```
 
 ## ④ 追加した評価用データ
@@ -89,18 +100,55 @@ python evals/counts_report.py --gold data/eval/dev.jsonl --pred reports/pred_dev
 
 記録: [作成条件と凍結](reports/self26_method.md) / [件数つき集計](reports/counts_self26.md) / [追加データの重複](reports/extra16_overlap.md)
 
-| 任意要件 | 状態 |
-|---|---|
-| O-1（評価用データの追加） | 一部 — 配布の追加データは重複 16/16／自作 26 件で参考値 23/26（条文一致 4/12）（[重複の記録](reports/extra16_overlap.md)・[作成条件](reports/self26_method.md)・[集計](reports/counts_self26.md)） |
+| 任意要件 | 状態 | 内容 |
+|---|---|---|
+| O-1 追加評価データ（自作 26 件）での評価 | 実施 | 配布の追加データは 354 件と 16/16 で重複するため未使用。自作 26 件で実施（参考値 23/26・条文一致 4/12。件数が少なく統計的な結論は出しません） |
+| O-2 条文の付け方の改善と評価 | 改善 | 条文一致率を引き上げ（[計測](reports/optional_requirements.md)） |
+| O-3 プロンプトインジェクションへの耐性 | 一部 | 入口の段で防御。残課題あり |
+| O-4 判定できなかったときの扱い | 一部 | フラグで切り替え、判定不能を記録する |
+| O-5 評価の自動化（GitHub Actions） | 実施 | PR ごとに評価回帰を実行（[計測](reports/optional_requirements.md)） |
+| O-6 Slack / Notion 通しでの動作確認 | 完了 | issue #27 |
+| O-7 AWS へのデプロイ | 完了 | issue #19・CDK で構築 |
+| O-8 既存システムのレビュー | 完了 | レビュー（issue #28）と指摘の修正（#29〜#33） |
+| O-9 デモ動画 | 完了 | `docs/demo/pjt04_o9_demo.mp4`（2分16秒・音声なし） |
 
 O-2・O-3・O-5 の計測値は [reports/optional_requirements.md](reports/optional_requirements.md) にまとめています。
 
 ## ⑤ 特に評価してほしいポイント
 
-- **2段構えにした理由と効果**: 1回目が正解の条文を候補1位に挙げながら safe とする例が見逃しの9割にあったため、判定ではなく該当性だけを yes/no で確認する段を足しました。見逃しは354件全体で15件→6件（dev では10件→3件、採用時の McNemar p=0.016）
-- **見逃しを増やしていないこと**: 誤検知は16→24件に増えますが、提供ベースライン（検知0.941／適合0.750）に対しては**検知・適合の両方で上回る**水準に収めています
-- **過学習を避けた確認**: holdout 104件は調整に使わず、最終コードで1回だけ計測し直し（それ以前は変更前と旧版で各1回）、dev で見えた改善が holdout で縮小する事実も含めて報告しています
-- **棄却した施策を履歴に残していること**: 効果がなかった4施策を `revert` コミットで残しており、試行錯誤の過程が追えます
+### 1. 見逃しを減らすところから設計した（判定方式の変更）
+
+- 1回目が正解の条文を候補1位に挙げながら safe と判定する例が、dev の見逃し10件中9件にあった。条文は探せているのに「当てはまると認めていない」ため、判定ではなく該当性だけを yes/no で聞く2段目を足した
+- 全体 354件で見逃し 15件→6件（dev 10→3、採用時の McNemar p=0.016）。誤検知は 16→24件に増えるが、提供ベースライン（検知 0.941／適合 0.750）に対して検知・適合の両方で上回る水準。**再現率側へ運用点を寄せた変更**であることは明記しています
+- 既存の `luna` モードは2段目を呼ばないので挙動は不変。確認が失敗したときは1回目の判定をそのまま使う（悪化させない）
+
+### 2. 施策の採否を先に決めてから測った
+
+- 判定基準（McNemar の正確検定・両側）を計測前に固定し、結果を見てから基準を変えていない
+- holdout 104件は調整に使わず、最終コードで1回だけ計測。dev で見えた改善が holdout で縮小する事実も含めて報告しています
+- 効果がなかった4施策は `revert` コミットで履歴に残し、試行と差し戻しの両方を評価材料にした
+- モデルは Nova Lite を採用。Nova Micro との層化100件の比較で、コストは約49%減るが検知率が 95.7%→76.1%、見逃しが9件新たに発生（p=0.004）するため、最優先要件「見逃しを悪化させない」に反すると判断して不採用にした
+
+### 3. 開発の進め方 — 必須要件は自分、任意要件は「管理人」として AI を見守る
+
+- 前半（判定方式の変更・評価基盤・O-1〜O-5）は、AI に相談しながら自分で手を動かした
+- 後半の任意要件（O-6 通し確認・O-7 AWS デプロイ・O-8 既存システムのレビュー・O-9 デモ動画）は、立場を「管理人」に切り替え、実装・計測・レビュー起案の大部分を AI エージェントに任せた。自分は優先度付け、PR のマージ、採用・棄却の判断、AWS の認証が必要な操作（デプロイ）を担当
+- 窓口は GitHub issue。クラウドの AI エージェント（Genspark）が issue を書き、人が一言トリガを入れると、ローカル PC 上の AI コーディングエージェント（Claude Code）が実装と dev 計測を行い PR を出す。Genspark がその差分を読んでレビューする。コメントは発言者を接頭辞で区別し、判断の理由を issue に残した
+- 完全自律（クラウド上の AI が issue に反応して自動で実装）は、提供データがクラウドに出せず計測が動かないため採らず、**人が伝え手になる半自動**を選んだ
+- O-8 のレビューでは指摘30件超を issue 5本に分けて修正（#29〜#33）。未対応は L-2 / ISS-31 / ISS-21 として残した
+- CI（GitHub Actions）は 4 本。`test_lambda`（Lambda のテスト）、`cdk-synth`（CDK の合成）、`eval-regression`（評価集計の回帰・合成データのみ）、`deploy`（未使用。secrets 未設定のため手元の AWS SSO からデプロイ）
+
+### 4. 評価データの扱いと AI の役割分担
+
+- 提供データと派生物は講座外に出さない（同意条件）。評価（`data/eval`・holdout）はローカルに閉じ、クラウドの AI には集計値とコード差分だけを渡した
+- そのため、提供データに触れる処理はローカル PC 上の AI エージェント、触れない処理（issue 起案・レビュー・説明資料・デモ動画の編集）はクラウドの AI エージェント、と役割を分けた
+- 投稿本文や判定理由を外部に出さずに、指示・レビュー・計測値の往復を issue に残せた
+
+### 5. デモ動画（O-9）
+
+- `docs/demo/pjt04_o9_demo.mp4`（2分16秒・音声なし）を同梱。投稿 → 違反検知アラート →「対応不要」→ 2件目投稿 →「警告を送る」→ Notion 記録 → 48時間経過通知 →「再警告を送る」→「対応終了」→ Notion の再警告送信日時、の一連を収録
+- 48時間経過は本番設定を変えず、Notion の `警告送信日時` を3日前に書き換えて再現した
+- ワークスペース名・チャンネル名・Notion のページ名はモザイク処理。同じ動画の YouTube 限定公開版: https://youtu.be/Iqi6kGE7eoY
 
 ## 評価設計
 
