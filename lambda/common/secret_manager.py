@@ -2,6 +2,8 @@ import boto3
 import os
 
 _ssm = boto3.client("ssm")
+# 期限の無いキャッシュ。SSM の値を変えても、この実行環境が終わるまで古い値を返す
+# （対処は docs/aws_architecture.md の「値を変えたとき」）
 _secrets_cache = {}
 
 

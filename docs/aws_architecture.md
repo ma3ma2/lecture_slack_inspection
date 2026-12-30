@@ -92,6 +92,16 @@ Slack 投稿監視 Bot の AWS 構成記録と、ゼロから再構築（復旧�
 **AWS 側に値を持つ唯一の永続ストア。** Lambda は環境変数に「パラメータ名（パス）」だけを持ち、実行時に `secret_manager.py` 経由で SSM から値を取得（`WithDecryption=True`、プロセス内キャッシュあり）。
 **CDK はパラメータの中身を作らない**（`type=String` で「名前」を受け取るだけ）。よって**復旧時はデプロイとは別に、これらの SSM パラメータを手動投入する必要がある**。
 
+### 値を変えたとき（無期限のキャッシュ）
+
+`secret_manager.py` は、読んだ値を Lambda の実行環境ごとにメモリ（`_secrets_cache`）へ残し、**期限なしで使い続ける**。SSM の値を変えても、動いている実行環境は古い値のまま動く。Lambda D のように数分おきに動くものは、実行環境がなかなか入れ替わらない。
+
+- API キー・署名シークレット・`bot_token`・`alert_channel_id` を変えたら、使っている Lambda を再デプロイするか、設定を更新して（説明文の変更でもよい）実行環境を入れ替える
+- 古いキーは、入れ替えが終わるまで無効にしない
+- OAuth での入れ直し（Lambda C）で消えるのは Lambda C 自身のキャッシュだけ。ほかの Lambda には反映されない
+- 許可リスト（`/slack/oauth/allowed_team_ids`）は毎回読むので、すぐ反映される
+- 読み取りの失敗はキャッシュしない（次の実行で読み直す）
+
 ### シークレット系（SecureString として手動投入が必要）
 
 | パラメータ名（既定パス） | 用途 | CFn パラメータ |
@@ -153,7 +163,7 @@ CDK が各 Lambda に最小権限で付与（`infra_stack.py` セクション 7�
 - **Lambda C**: `ssm:GetParameter` を Client ID・Client Secret・OAuth state・許可リストに、**`ssm:PutParameter`** を `/slack/installation/*`（OAuth で取得した bot_token などの保存先）だけに許可。
 - ログ出力は CDK が自動でロググループ権限を付与。
 
-> Lambda C だけが `PutParameter` を持つ＝**新しいワークスペースのトークン書き込みは OAuth 経由のみ**が想定。
+> `PutParameter` を持つのは Lambda C（インストール情報）と Lambda F（許可リストだけ）＝**新しいワークスペースのトークン書き込みは OAuth 経由のみ**が想定。
 
 ---
 
