@@ -119,8 +119,8 @@ def test_luna_mode_does_not_call_verifier(tmp_path):
     assert "article_applies" not in _format_names(completions.calls)
 
 
-def test_verification_error_keeps_step1_result(tmp_path):
-    """2段目が失敗しても、1回目の判定（safe）から悪化しない。"""
+def test_verification_error_is_reported_as_error(tmp_path):
+    """2段目が失敗したら、safe と確定せず error にする（違反にも昇格しない）。"""
     completions = _Completions([SAFE_STEP1, RuntimeError("throttled")])
     det = _detector(tmp_path, completions)
 
@@ -128,6 +128,7 @@ def test_verification_error_keeps_step1_result(tmp_path):
 
     assert result.is_violation is False
     assert result.article_id is None
+    assert result.error == "RuntimeError: throttled"
 
 
 def test_verify_article_applies_parses_answer(tmp_path):

@@ -66,7 +66,7 @@
 - 裏取り: 再現済み。`llm_score`・`luna`・`decisions`（両経路とも失敗）・`run_moderation` の 4 通りで `is_violation=False`。`_moderate` が出すメトリクスは `InferenceLatencyMs` だけ。2 段目の失敗では `is_violation=True`・候補の 1 位（Gemini の指摘で追加）（テスト: `tests/repro/test_iss01_detection_failure_is_non_violation.py`）
 - 影響: 判定漏れが黙って起きる。過去に、`temperature=0` を受け付けないモデルで全投稿が「違反なし」になる組み合わせがあった（移行の報告書 9 章 5）
 - 対応の方向: 「判定できなかった」を、違反・非違反とは別の結果として扱い、記録・通知・再試行のどれかにつなげる（要件で決める）
-- 対応状況: 修正済み（#29、デプロイ前）。CDK のパラメータ `RecordDetectionFailure`（既定 `true`）で、判定不能をログとメトリクス `DetectionFailure` に残す。編集では、この設定に関係なく、判定不能なら対応終了にしない。管理者への通知・再試行は未対応
+- 対応状況: 修正済み（#29、デプロイ前）。CDK のパラメータ `RecordDetectionFailure`（既定 `true`）で、判定不能をログとメトリクス `DetectionFailure` に残す。編集では、この設定に関係なく、判定不能なら対応終了にしない。`luna_verify` の 2 段目の失敗と、`luna` 系の構造化出力の欠落も判定不能として扱う（#28 の A-4）。管理者への通知・再試行は未対応
 
 ### ISS-02 Chat Completions にタイムアウトの指定が無い
 
