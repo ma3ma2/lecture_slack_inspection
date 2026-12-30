@@ -83,7 +83,9 @@ def _format_names(calls):
 
 
 def test_safe_then_verified_becomes_warn(tmp_path):
-    completions = _Completions([SAFE_STEP1, APPLIES_YES])
+    completions = _Completions(
+        [SAFE_STEP1, APPLIES_YES, {"article_id": "course-8-ii", "reason": "r", "confidence": 0.6}]
+    )
     det = _detector(tmp_path, completions)
 
     result = det.detect("講座の録画を外部の人に渡します")
@@ -91,7 +93,9 @@ def test_safe_then_verified_becomes_warn(tmp_path):
     assert result.is_violation is True
     assert result.article_id == "course-8-ii"
     assert result.method == "LunaVerify"
-    assert len(completions.calls) == 2
+    # 3 回目は、違反と決まったあとに確信度だけを聞く (A-13)
+    assert result.confidence == 0.6
+    assert len(completions.calls) == 3
     assert _format_names(completions.calls)[1] == "article_applies"
 
 

@@ -24,6 +24,10 @@ DECISION_WARN_THRESHOLD = 0.5
 
 TOP_K = 3
 
+# luna / luna_verify で、違反の確信度をモデルから得られなかったときの値。
+# 重大度は high になる（通知の下限で落として見逃すより、通知する側に倒す）
+FALLBACK_VIOLATION_CONFIDENCE = 0.8
+
 _DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 _COMMON_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "common", "data")
 
@@ -146,6 +150,13 @@ def _guard_if_suspicious(text: str) -> str:
         return text
     logger.info("Possible prompt injection detected; judging with injection guard")
     return _render_template(_INJECTION_GUARD, text=text)
+
+
+def _parse_confidence(value: object) -> Optional[float]:
+    """モデルが返した確信度。0〜1 の数値でなければ None"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        return None
+    return float(value)
 
 
 @dataclass
@@ -324,7 +335,13 @@ class ViolationDetector:
                 "error": f"{type(e).__name__}: {e}",
             }
 
-    def _choose_article(self, text: str, candidates: list[dict]) -> dict:
+    def _choose_article(
+        self, text: str, candidates: list[dict], with_confidence: bool = False,
+    ) -> dict:
+        """違反と決まった投稿の条文を選ぶ。with_confidence なら違反の確信度も答えさせる。
+
+        確信度を違反かどうかを決める段で聞くと、判定そのものが変わりうる。そのためこの段で聞く。
+        """
         if not candidates:
             raise ValueError("candidates cannot be empty")
         candidates_text = "\n".join(
@@ -358,6 +375,14 @@ class ViolationDetector:
             },
         }
 
+        if with_confidence:
+            schema = response_format["json_schema"]["schema"]
+            schema["properties"]["confidence"] = {
+                "type": "number",
+                "description": "この投稿が選んだ条文に違反している確信度。0.0 から 1.0 の数値",
+            }
+            schema["required"].append("confidence")
+
         resp = self.client.chat.completions.create(
             model=self.judge_model,
             messages=[{"role": "user", "content": prompt}],
@@ -368,6 +393,7 @@ class ViolationDetector:
         return {
             "article_id": r.get("article_id"),
             "reason": r.get("reason", ""),
+            "confidence": _parse_confidence(r.get("confidence")),
         }
 
     def _pick_article(
@@ -376,16 +402,18 @@ class ViolationDetector:
         candidate_ids: list[str],
         articles: list,
         fallback_reason: str,
-    ) -> tuple[Optional[str], str]:
+        with_confidence: bool = False,
+    ) -> tuple[Optional[str], str, Optional[float]]:
+        """(条文 ID, 理由, 確信度) を返す。確信度を聞かない・得られないときは None"""
         article_by_id = {a["id"]: a for a in articles}
         candidate_dicts = [article_by_id[cid] for cid in candidate_ids if cid in article_by_id]
         try:
-            chosen = self._choose_article(text, candidate_dicts)
-            return chosen.get("article_id"), chosen.get("reason", "")
+            chosen = self._choose_article(text, candidate_dicts, with_confidence)
+            return chosen.get("article_id"), chosen.get("reason", ""), chosen.get("confidence")
         except Exception as e:
             logger.warning("Article choice failed: %s", e)
             fallback_id = candidate_dicts[0]["id"] if candidate_dicts else None
-            return fallback_id, fallback_reason
+            return fallback_id, fallback_reason, None
 
     def _judge_by_decisions(self, text: str, articles: list) -> dict:
         articles_text = _articles_text(articles)
@@ -472,7 +500,7 @@ class ViolationDetector:
         fallback_reason = f"Decisions API: P(warn)={p_warn:.2f}"
 
         if is_warn:
-            article_id, reason = self._pick_article(
+            article_id, reason, _ = self._pick_article(
                 text, candidate_ids, articles, fallback_reason
             )
         else:
@@ -573,9 +601,10 @@ class ViolationDetector:
                 else:
                     candidate_ids = []
 
+            confidence = None
             if is_warn:
-                article_id, step2_reason = self._pick_article(
-                    text, candidate_ids, articles, step1_reason
+                article_id, step2_reason, confidence = self._pick_article(
+                    text, candidate_ids, articles, step1_reason, with_confidence=True
                 )
                 final_reason = f"[luna] {step2_reason}"
             else:
@@ -584,11 +613,20 @@ class ViolationDetector:
                 if verify and self._verify_candidate(text, candidate_ids, articles):
                     is_warn = True
                     article_id = candidate_ids[0]
+                    # 違反は確定している。確信度だけを聞き、失敗しても判定は変えない
+                    _, _, confidence = self._pick_article(
+                        text, candidate_ids[:1], articles, step1_reason, with_confidence=True
+                    )
                     final_reason = f"[luna_verify] {step1_reason}"
+
+            if not is_warn:
+                confidence = 0.2
+            elif confidence is None:
+                confidence = FALLBACK_VIOLATION_CONFIDENCE
 
             return {
                 "is_violation": is_warn,
-                "confidence": 0.8 if is_warn else 0.2,
+                "confidence": confidence,
                 "article_id": article_id,
                 "reason": final_reason,
                 "candidates": candidate_ids,
