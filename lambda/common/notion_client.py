@@ -232,37 +232,6 @@ class NotionClient:
             logger.error(f"Create failed: {e}")
             return None
 
-    def reopen_violation(
-        self,
-        page_id: str,
-        post_content: str,
-        method: str,
-        reason: str = "",
-        severity: str = None,
-        categories: list[str] = None,
-        confidence: float = None,
-    ) -> bool:
-        """終了済みの違反を 未対応 に戻し、今回の判定で上書きする。
-
-        通知先と対象条文は前回のものなので空にする。通知先が空の 未対応 は、
-        アラートの送信に失敗しても定期処理が送り直す（query_unnotified）。
-        """
-        props: dict[str, Any] = {
-            "対応ステータス": {"select": {"name": "未対応"}},
-            "投稿内容": {"title": [{"text": {"content": post_content[:500]}}]},
-            "検出日時": {"date": {"start": datetime.now(timezone.utc).isoformat()}},
-            "検出方法": {"select": {"name": method}},
-            "違反理由": {"rich_text": [{"text": {"content": reason[:2000]}}] if reason else []},
-            "違反カテゴリ": {"multi_select": [{"name": cat} for cat in categories or []]},
-            "信頼度": {"number": confidence},
-            "対象条文": {"relation": []},
-            "通知チャンネルID": {"rich_text": []},
-            "通知メッセージTS": {"rich_text": []},
-        }
-        if severity:
-            props["重大度"] = {"select": {"name": severity}}
-        return self._update_page(page_id, props)
-
     def find_article_page_id(self, article_id: str) -> Optional[str]:
         """条文IDから条文マスタDBのpage_idを検索"""
         if not self.articles_db_id or not article_id:
@@ -381,28 +350,23 @@ class NotionClient:
         """違反の通知が管理chに届いていない 未対応 のレコードを取得する。
 
         通知しない一括判定（バッチLLM）の記録、処理中かもしれない直後の記録、古い記録は除く。
-        編集で 未対応 に戻した記録は作成日時が古いので、戻したときに更新する 検出日時 で探す。
         """
         now = datetime.now(timezone.utc)
-        newest = (now - timedelta(minutes=min_age_minutes)).isoformat()
-        oldest = (now - timedelta(hours=max_age_hours)).isoformat()
-        common = [
-            {"property": "対応ステータス", "select": {"equals": "未対応"}},
-            {"property": "通知メッセージTS", "rich_text": {"is_empty": True}},
-            {"property": "検出方法", "select": {"does_not_equal": "バッチLLM"}},
-            {"property": "検出日時", "date": {"on_or_before": newest}},
-        ]
-        reopened = self._query({"and": [
-            *common,
-            {"property": "検出日時", "date": {"on_or_after": oldest}},
-            {"timestamp": "created_time", "created_time": {"before": oldest}},
-        ]})
-        created = self._query({"and": [
-            *common,
-            {"timestamp": "created_time", "created_time": {"on_or_before": newest}},
-            {"timestamp": "created_time", "created_time": {"on_or_after": oldest}},
-        ]})
-        return created + reopened
+        return self._query({
+            "and": [
+                {"property": "対応ステータス", "select": {"equals": "未対応"}},
+                {"property": "通知メッセージTS", "rich_text": {"is_empty": True}},
+                {"property": "検出方法", "select": {"does_not_equal": "バッチLLM"}},
+                {
+                    "timestamp": "created_time",
+                    "created_time": {"on_or_before": (now - timedelta(minutes=min_age_minutes)).isoformat()},
+                },
+                {
+                    "timestamp": "created_time",
+                    "created_time": {"on_or_after": (now - timedelta(hours=max_age_hours)).isoformat()},
+                },
+            ]
+        })
 
     def set_template_relation(self, page_id: str, template_page_id: str) -> bool:
         """初回警告テンプレートRelationを設定"""

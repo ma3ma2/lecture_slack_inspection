@@ -62,9 +62,7 @@ def send_new_violation_alert(
     notion_page_id: str | None,
     article_display_name: str | None,
     result: ModerationResult,
-    reopened_from: str | None = None,
 ) -> dict:
-    """違反のアラートを送る。reopened_from は、再び違反になった投稿の直前のステータス"""
     button_value = encode_alert_button_value(
         notion_page_id=_as_non_empty_str(notion_page_id),
         trace_id=trace_id,
@@ -99,14 +97,6 @@ def send_new_violation_alert(
         button_value=button_value,
         warning_template_options=template_options,
     )
-    if reopened_from:
-        blocks.insert(0, {
-            "type": "context",
-            "elements": [{
-                "type": "mrkdwn",
-                "text": f"🔁 *「{reopened_from}」の投稿が編集され、再び違反と判定されました*",
-            }],
-        })
 
     return slack_client.chat_postMessage(
         channel=cfg.alert_private_channel_id,
@@ -149,26 +139,6 @@ def send_edit_close_failed_reply(
         text=(
             "⚠️ 投稿が編集され、違反ではなくなりましたが、Notion を「対応終了」に更新できませんでした。"
             "Notion のステータスを手動で更新してください。"
-            f"{link_line}"
-        ),
-    )
-
-
-def send_reopen_failed_reply(
-    *,
-    slack_client: Any,
-    admin_channel_id: str,
-    admin_message_ts: str,
-    current_status: str,
-    post_link: str | None,
-) -> None:
-    link_line = f"\n投稿リンク: {post_link}" if post_link else ""
-    slack_client.chat_postMessage(
-        channel=admin_channel_id,
-        thread_ts=admin_message_ts,
-        text=(
-            f"⚠️ 「{current_status}」の投稿が編集され、再び違反と判定されましたが、"
-            "Notion を「未対応」に戻せませんでした。投稿を確認し、手動で対応してください。"
             f"{link_line}"
         ),
     )

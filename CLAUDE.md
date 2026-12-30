@@ -59,7 +59,7 @@ The old **RAG** (top-3 article retrieval via embeddings) and the **NG-word fast-
 
 `USE_MOCK_OPENAI=true` short-circuits all of the above with a mock that flags any text containing `違反` (handler.py, not a separate detector module).
 
-For edited messages, `services/violation_transition.py` decides the state machine action (`create_new_violation`, `reopen_violation`, `reply_still_violation`, `close_by_edit`, `no_action`) based on the existing Notion record's `対応ステータス`.
+For edited messages, `services/violation_transition.py` decides the state machine action (`create_new_violation`, `reply_still_violation`, `close_by_edit`, `no_action`) based on the existing Notion record's `対応ステータス`.
 
 Posts by users whose Slack `real_name` contains `松尾研` are skipped (staff are not monitored).
 
