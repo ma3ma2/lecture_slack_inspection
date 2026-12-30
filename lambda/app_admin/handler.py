@@ -5,6 +5,7 @@ from typing import Any
 
 from common.secret_manager import get_parameter_by_name_no_cache, put_secure_parameter
 from common.observability import build_context, log_info, log_error
+from common.team_allowlist import add_team_id, parse_team_ids
 
 SERVICE = "app_admin"
 
@@ -20,16 +21,17 @@ def _response(status_code: int, body: dict) -> dict:
 
 
 def _add_team_to_allowlist(team_id: str) -> str:
-    """許可リストに team_id を追加する。戻り値は added / duplicate"""
+    """許可リストに team_id を追加する。戻り値は added / duplicate
+
+    現在の値を読めないときは例外で中止する（既存のチームを消して上書きしないため）
+    """
     param_name = os.environ["OAUTH_ALLOWED_TEAM_IDS_PARAM_NAME"]
     current_value = get_parameter_by_name_no_cache(param_name)
-    current_ids = {x.strip() for x in current_value.split(",") if x.strip()}
 
-    if team_id in current_ids:
+    if team_id in parse_team_ids(current_value):
         return "duplicate"
 
-    new_ids = sorted(current_ids | {team_id})
-    put_secure_parameter(param_name, ",".join(new_ids))
+    put_secure_parameter(param_name, add_team_id(current_value, team_id))
     return "added"
 
 

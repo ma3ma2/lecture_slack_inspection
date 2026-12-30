@@ -15,6 +15,7 @@ import requests
 
 from common.secret_manager import get_secret, put_secure_parameter, get_secret_no_cache
 from common.observability import build_context, log_info, log_error
+from common.team_allowlist import parse_team_ids
 
 SERVICE = "app_oauth"
 
@@ -87,16 +88,11 @@ def _oauth_state_secret() -> str:
 
 
 def _allowed_team_ids() -> set[str]:
-    raw = (get_secret_no_cache("OAUTH_ALLOWED_TEAM_IDS_PARAM_NAME") or "").strip()
-    if not raw:
-        return set()
-    if raw.startswith("["):
-        try:
-            values = json.loads(raw)
-            return {str(x).strip() for x in values if str(x).strip()}
-        except Exception:
-            pass
-    return {x.strip() for x in raw.split(",") if x.strip()}
+    """
+    インストールを許可する team_id。空集合は「制限なし」。
+    読み取りに失敗したときは「制限なし」と区別するため例外を送出する。
+    """
+    return parse_team_ids(get_secret_no_cache("OAUTH_ALLOWED_TEAM_IDS_PARAM_NAME"))
 
 
 def _bot_scopes() -> str:
@@ -259,6 +255,9 @@ def _handle_callback(event: dict[str, Any], context: Any) -> dict:
     if not redirect_uri:
         return _html(400, "Missing redirect_uri in state")
 
+    # 許可リストを読めなければここで例外になり、トークンを発行させずに拒否する
+    allowed = _allowed_team_ids()
+
     resp = requests.post(
         "https://slack.com/api/oauth.v2.access",
         data={
@@ -287,7 +286,6 @@ def _handle_callback(event: dict[str, Any], context: Any) -> dict:
         return _html(500, "OAuth payload missing team_id or access_token")
 
     expected_team = state_payload.get("team")
-    allowed = _allowed_team_ids()
     if allowed and team_id not in allowed:
         _revoke_token(access_token)
         log_info(context,
