@@ -23,3 +23,17 @@ def test_llm_provider_bedrock_uses_default_model_and_region(monkeypatch):
     assert cfg.llm_provider == "bedrock"
     assert cfg.bedrock_model_id == "us.amazon.nova-lite-v1:0"
     assert cfg.aws_region == "us-east-1"
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, "low"), ("", "low"), (" ", "low"), ("unknown", "low"), ("High", "high"), ("medium", "medium")],
+)
+def test_min_severity_falls_back_to_default(monkeypatch, value, expected):
+    """空や不正な値なら既定の low になり、違反のときに KeyError で落ちないこと (A-12)"""
+    if value is None:
+        monkeypatch.delenv("MIN_SEVERITY_TO_ALERT", raising=False)
+    else:
+        monkeypatch.setenv("MIN_SEVERITY_TO_ALERT", value)
+
+    assert load_config("T1").min_severity_to_alert == expected

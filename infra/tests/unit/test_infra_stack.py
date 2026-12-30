@@ -249,3 +249,12 @@ def test_all_gas_caller_resources_have_the_condition():
         for name, body in template[section].items():
             if body.get("Condition") != "GasCallerUserEnabled":
                 assert not [k for k in conditional if f"'{k}'" in str(body)], name
+
+
+def test_min_severity_accepts_only_known_values():
+    """空文字などで既定値を上書きできないことを確認 (A-12)"""
+    _make_template().has_parameter("MinSeverityToAlert", {
+        "Type": "String",
+        "Default": "low",
+        "AllowedValues": ["low", "medium", "high"],
+    })

@@ -182,6 +182,7 @@ class InfraStack(Stack):
             "MinSeverityToAlert",
             type="String",
             default="low",
+            allowed_values=["low", "medium", "high"],
             description="Minimum severity level to trigger alert.",
         )
 
