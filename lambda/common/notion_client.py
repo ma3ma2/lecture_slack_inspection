@@ -232,6 +232,55 @@ class NotionClient:
             logger.error(f"Create failed: {e}")
             return None
 
+    def is_superseded(self, page_id: str, message_ts: str, post_link: str) -> bool:
+        """作成した記録 page_id と同じ投稿の記録がほかにあり、こちらを取り消すべきなら True。
+
+        重複の確認と作成の間に、別の実行が同じ投稿を記録することがある。双方が
+        取り消し合わないよう、通知済みの記録、次に作成日時・ID の小さい記録を残す。
+        確かめられなければ、見逃さないように False（残す）を返す。
+        """
+        own = self.parse_slack_link(post_link)
+        if not self.db_id or not own:
+            return False
+        try:
+            pages = self._query({"property": "Message_TS", "rich_text": {"equals": message_ts}})
+        except Exception as e:
+            logger.error("Duplicate recheck failed for %s: %s", page_id, e)
+            return False
+
+        def order(page: dict[str, Any]) -> tuple[str, str]:
+            return page.get("created_time") or "", page["id"]
+
+        mine = next((p for p in pages if p["id"] == page_id), None)
+        for page in pages:
+            if page["id"] == page_id:
+                continue
+            fields = self.extract_reminder_fields(page)
+            link = self.parse_slack_link(fields["post_link"])
+            # ts はチャンネルをまたぐと一意でない。別のチャンネルの投稿は重複ではない
+            if not link or link[0] != own[0]:
+                continue
+            # 一括判定の記録は管理chに通知されないので、譲ると通知が出なくなる
+            if self.extract_alert_fields(page)["method"] == "バッチLLM":
+                continue
+            if fields["admin_message_ts"] or (mine and order(page) < order(mine)):
+                return True
+        return False
+
+    def archive_page(self, page_id: str) -> bool:
+        """ページをゴミ箱に移す（Notion の画面から戻せる）"""
+        try:
+            resp = requests.patch(
+                f"{_NOTION_API_BASE}/pages/{page_id}",
+                headers=self.headers, json={"archived": True}, timeout=5,
+            )
+            if not resp.ok:
+                logger.error("Page archive failed for %s: %s", page_id, resp.status_code)
+            return bool(resp.ok)
+        except Exception as e:
+            logger.error("Page archive failed for %s: %s", page_id, e)
+            return False
+
     def find_article_page_id(self, article_id: str) -> Optional[str]:
         """条文IDから条文マスタDBのpage_idを検索"""
         if not self.articles_db_id or not article_id:
