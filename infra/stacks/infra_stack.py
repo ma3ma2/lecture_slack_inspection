@@ -439,20 +439,20 @@ class InfraStack(Stack):
             f"{slack_installation_param_prefix.value_as_string}/*"
         )
 
-        runtime_policy = iam.PolicyStatement(
-            actions=["ssm:GetParameter"],
-            resources=[
-                installation_param_arn,
-                get_param_arn(slack_signing_secret_param_name.value_as_string),
-                get_param_arn(openai_api_key_param_name.value_as_string),
-                get_param_arn(notion_api_key_param_name.value_as_string),
-            ],
-        )
+        def allow_ssm(function: _lambda.Function, action: str, *resources: str) -> None:
+            function.add_to_role_policy(
+                iam.PolicyStatement(actions=[action], resources=list(resources))
+            )
 
-        lambda_a.add_to_role_policy(runtime_policy)
-        lambda_b.add_to_role_policy(runtime_policy)
-        lambda_d.add_to_role_policy(runtime_policy)
-        lambda_e.add_to_role_policy(runtime_policy)
+        # 各 Lambda には、コードが実際に読み書きするパラメータだけを許可する
+        signing_secret_arn = get_param_arn(slack_signing_secret_param_name.value_as_string)
+        openai_key_arn = get_param_arn(openai_api_key_param_name.value_as_string)
+        notion_key_arn = get_param_arn(notion_api_key_param_name.value_as_string)
+        read = "ssm:GetParameter"
+        allow_ssm(lambda_a, read, installation_param_arn, signing_secret_arn, openai_key_arn, notion_key_arn)
+        allow_ssm(lambda_b, read, installation_param_arn, signing_secret_arn, notion_key_arn)
+        allow_ssm(lambda_d, read, installation_param_arn, notion_key_arn)
+        allow_ssm(lambda_e, read, installation_param_arn, openai_key_arn, notion_key_arn)
 
         # Lambda A・E: Bedrock の呼び出し（Converse API も bedrock:InvokeModel で認可される）。
         # 推論プロファイル経由の呼び出しには、プロファイルと振り分け先の基盤モデルの
@@ -481,18 +481,15 @@ class InfraStack(Stack):
                 )
             )
 
-        oauth_policy = iam.PolicyStatement(
-            actions=["ssm:GetParameter", "ssm:PutParameter"],
-            resources=[
-                f"arn:aws:ssm:{self.region}:{self.account}:parameter/slack*",
-                installation_param_arn,
-                get_param_arn(slack_client_id_param_name.value_as_string),
-                get_param_arn(slack_client_secret_param_name.value_as_string),
-                get_param_arn(oauth_state_secret_param_name.value_as_string),
-                get_param_arn(oauth_allowed_team_ids_param_name.value_as_string),
-            ],
+        # app_oauth: 設定は読むだけ、書くのはインストール情報だけ
+        allow_ssm(
+            lambda_c, read,
+            get_param_arn(slack_client_id_param_name.value_as_string),
+            get_param_arn(slack_client_secret_param_name.value_as_string),
+            get_param_arn(oauth_state_secret_param_name.value_as_string),
+            get_param_arn(oauth_allowed_team_ids_param_name.value_as_string),
         )
-        lambda_c.add_to_role_policy(oauth_policy)
+        allow_ssm(lambda_c, "ssm:PutParameter", installation_param_arn)
 
         # app_admin: 許可リストのSSMパラメータ1個だけに限定した最小スコープ
         admin_policy = iam.PolicyStatement(

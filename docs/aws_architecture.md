@@ -148,8 +148,9 @@ Slack 投稿監視 Bot の AWS 構成記録と、ゼロから再構築（復旧�
 
 CDK が各 Lambda に最小権限で付与（`infra_stack.py` セクション 7）:
 
-- **Lambda A / B / D / E**（`runtime_policy`）: `ssm:GetParameter` を、署名シークレット・OpenAI キー・Notion キー・`/slack/installation/*` に対してのみ許可。
-- **Lambda C**（`oauth_policy`）: `ssm:GetParameter` + **`ssm:PutParameter`**（OAuth で取得した bot_token を書き込むため）を `/slack*` 配下に許可。
+- **Lambda A / B / D / E**: `ssm:GetParameter` を、コードが読むパラメータだけに許可。`/slack/installation/*` と Notion キーは 4 つとも、署名シークレットは A・B、OpenAI キーは A・E。
+- **Lambda A / E**: Bedrock の `InvokeModel` を、使う推論プロファイルだけに許可。
+- **Lambda C**: `ssm:GetParameter` を Client ID・Client Secret・OAuth state・許可リストに、**`ssm:PutParameter`** を `/slack/installation/*`（OAuth で取得した bot_token などの保存先）だけに許可。
 - ログ出力は CDK が自動でロググループ権限を付与。
 
 > Lambda C だけが `PutParameter` を持つ＝**新しいワークスペースのトークン書き込みは OAuth 経由のみ**が想定。

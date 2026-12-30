@@ -265,3 +265,51 @@ def test_min_severity_accepts_only_known_values():
         "Default": "low",
         "AllowedValues": ["low", "medium", "high"],
     })
+
+
+def _ssm_permissions(role_prefix: str) -> dict[str, set[str]]:
+    """Lambda の SSM 権限を {アクション: パラメータ名の CDK パラメータ} で返す"""
+    permissions: dict[str, set[str]] = {}
+    for logical_id, policy in _make_template().find_resources("AWS::IAM::Policy").items():
+        if not logical_id.startswith(role_prefix):
+            continue
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]:
+            actions = statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+            resources = statement["Resource"] if isinstance(statement["Resource"], list) else [statement["Resource"]]
+            for action in (a for a in actions if a.startswith("ssm:")):
+                for resource in resources:
+                    parts = resource["Fn::Join"][1]
+                    refs = [p["Ref"] for p in parts if isinstance(p, dict) and not p["Ref"].startswith("AWS::")]
+                    # パラメータ名の参照が無い ARN（/slack* のような広い指定）は許さない
+                    assert len(refs) == 1, parts
+                    assert parts[-1] == ("/*" if refs == ["SlackInstallationParamPrefix"] else {"Ref": refs[0]})
+                    permissions.setdefault(action, set()).add(refs[0])
+    return permissions
+
+
+def test_ssm_permissions_match_what_the_code_uses():
+    """各 Lambda の SSM 権限が、コードの読み書きするパラメータだけであることを確認 (A-14)"""
+    get, put = "ssm:GetParameter", "ssm:PutParameter"
+    installation, signing = "SlackInstallationParamPrefix", "SlackSigningSecretParamName"
+    openai, notion = "OpenAIApiKeyParamName", "NotionApiKeyParamName"
+    allowlist = "OAuthAllowedTeamIdsParamName"
+
+    assert _ssm_permissions("LambdaAAppInspect") == {get: {installation, signing, openai, notion}}
+    assert _ssm_permissions("LambdaBAppAlert") == {get: {installation, signing, notion}}
+    assert _ssm_permissions("LambdaCSlackOAuth") == {
+        get: {"SlackClientIdParamName", "SlackClientSecretParamName", "OAuthStateSecretParamName", allowlist},
+        put: {installation},
+    }
+    assert _ssm_permissions("LambdaDAppRemind") == {get: {installation, notion}}
+    assert _ssm_permissions("LambdaEAppBatch") == {get: {installation, openai, notion}}
+    assert _ssm_permissions("LambdaFAppAdmin") == {get: {allowlist}, put: {allowlist}}
+
+
+def test_ssm_env_vars_are_all_readable():
+    """環境変数で渡す SSM パラメータ名を、その Lambda が読めることを確認（権限の削りすぎを防ぐ）"""
+    for app_name, role_prefix in {
+        "app_inspect": "LambdaAAppInspect", "app_alert": "LambdaBAppAlert", "app_oauth": "LambdaCSlackOAuth",
+        "app_remind": "LambdaDAppRemind", "app_batch": "LambdaEAppBatch", "app_admin": "LambdaFAppAdmin",
+    }.items():
+        names = {v["Ref"] for k, v in _lambda_environment(app_name).items() if k.endswith("_PARAM_NAME")}
+        assert names <= _ssm_permissions(role_prefix)["ssm:GetParameter"], app_name
