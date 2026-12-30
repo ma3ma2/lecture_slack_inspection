@@ -96,8 +96,7 @@ def _build_moderation_executor(
                 log_error(context, action="fetch_local_rules", error=e)
 
             llm_client = _build_llm_client(cfg, aws_context)
-            log_info(context, action="info_text", text=text[:20]) # 違反対象のメッセージ最初の20文字を記録
-            
+
             result = run_moderation(
                 llm_client,
                 cfg.openai_model,
@@ -120,13 +119,16 @@ def lambda_handler(event: dict, context: Any) -> dict:
     try:
         raw_headers = event.get("headers") or {}
         lower_headers = {k.lower(): v for k, v in raw_headers.items()}
-        if lower_headers.get("x-slack-retry-num"):
-            log_info(
-                context,
-                action="retry_skip",
-                retry_num=lower_headers["x-slack-retry-num"],
-            )
-            return {"statusCode": 200, "body": "ok"}
+        retry_num = lower_headers.get("x-slack-retry-num")
+        if retry_num:
+            retry_reason = lower_headers.get("x-slack-retry-reason") or ""
+            # http_timeout は最初の 1 回がまだ動いているので捨てる。ほかの理由や理由の無い
+            # 送り直しは、最初の 1 回が届いていないことがあるので通常どおり処理する。
+            # 処理済みだった場合は、記録の前の重複チェックで止まる
+            if retry_reason == "http_timeout":
+                log_info(context, action="retry_skip", retry_num=retry_num, retry_reason=retry_reason)
+                return {"statusCode": 200, "body": "ok"}
+            log_info(context, action="retry_process", retry_num=retry_num, retry_reason=retry_reason)
 
         body = _decode_body(event)
         headers = event.get("headers") or {}

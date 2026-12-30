@@ -16,7 +16,12 @@ def iter_channel_messages(
 
     通常メッセージのみを返す (bot/subtype 付きはスキップ)。
     429 時は exponential backoff でリトライ。
+
+    必ず新しい順に返す。oldest だけを渡すと Slack は oldest に近いページから返すので、
+    latest が無ければ現在時刻を渡す。latest と同じ ts の投稿は含まれない。
     """
+    if oldest and not latest:
+        latest = f"{time.time():.6f}"
     cursor: Optional[str] = None
     while True:
         kwargs = {

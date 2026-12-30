@@ -52,7 +52,8 @@ DEFAULT_TEMPERATURE = 0.0
 MAX_ATTEMPTS = 3
 RETRY_BASE_SECONDS = 1.0
 CONNECT_TIMEOUT_SECONDS = 2
-# 判定 1 件は最大 2 回呼ぶ。2 回とも上限まで待っても Lambda A の 30 秒に収まる値にする
+# 違反かどうかは最大 2 回の呼び出しで決まる。2 回とも上限まで待っても Lambda A の 30 秒に収まる値にする。
+# luna_verify で違反に転じたときの 3 回目（確信度）は、合計時間に収まらなければ呼ばれず既定値になる
 READ_TIMEOUT_SECONDS = 8
 TOOL_NAME_FALLBACK = "emit_structured_output"
 TOOL_DESCRIPTION = "判定結果を構造化して返すためのツール。必ず1回だけ呼び出すこと。"

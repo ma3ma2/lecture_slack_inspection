@@ -113,13 +113,18 @@ def test_lambda_a_timeout_matches_llm_time_budget():
     })
 
 
-def test_lambda_e_detection_mode_is_fixed_to_auto():
-    """Lambda E（バッチ）は DetectionMode パラメータを参照せず、auto 固定であることを確認"""
-    assert _lambda_environment("app_batch")["DETECTION_MODE"] == "auto"
+def test_lambda_e_uses_the_same_judge_settings_as_lambda_a():
+    """Lambda E（バッチ）の判定の構成が Lambda A と同じで、ヘルスも書けることを確認 (A-10)"""
+    env_a, env_e = _lambda_environment("app_inspect"), _lambda_environment("app_batch")
+    for name in (
+        "OPENAI_MODEL", "LLM_PROVIDER", "DETECTION_MODE",
+        "NOTION_ARTICLES_DB_ID", "NOTION_WS_LIST_DB_ID", "NOTION_HEALTH_DB_ID",
+    ):
+        assert env_e[name] == env_a[name], name
 
 
-def test_bedrock_permission_is_limited_to_lambda_a_and_nova_lite():
-    """Bedrock の権限が Lambda A だけにあり、使う推論プロファイルに絞られていることを確認"""
+def test_bedrock_permission_is_limited_to_lambda_a_e_and_nova_lite():
+    """Bedrock の権限が判定をする Lambda A・E だけにあり、使う推論プロファイルに絞られていることを確認"""
     profile_arn = {"Fn::Join": ["", [
         "arn:aws:bedrock:us-east-1:",
         {"Ref": "AWS::AccountId"},
@@ -131,8 +136,7 @@ def test_bedrock_permission_is_limited_to_lambda_a_and_nova_lite():
         for statement in policy["Properties"]["PolicyDocument"]["Statement"]
         if "bedrock:" in str(statement["Action"])
     ]
-    assert all(logical_id.startswith("LambdaAAppInspect") for logical_id, _ in statements)
-    assert [statement for _, statement in statements] == [
+    expected = [
         {"Action": "bedrock:InvokeModel", "Effect": "Allow", "Resource": profile_arn},
         {
             "Action": "bedrock:InvokeModel",
@@ -144,6 +148,9 @@ def test_bedrock_permission_is_limited_to_lambda_a_and_nova_lite():
             "Condition": {"StringEquals": {"bedrock:InferenceProfileArn": profile_arn}},
         },
     ]
+    for prefix in ("LambdaAAppInspect", "LambdaEAppBatch"):
+        assert [s for logical_id, s in statements if logical_id.startswith(prefix)] == expected
+    assert len(statements) == 2 * len(expected)
 
 
 def _lambda_arn(app_name: str) -> dict:
@@ -249,3 +256,60 @@ def test_all_gas_caller_resources_have_the_condition():
         for name, body in template[section].items():
             if body.get("Condition") != "GasCallerUserEnabled":
                 assert not [k for k in conditional if f"'{k}'" in str(body)], name
+
+
+def test_min_severity_accepts_only_known_values():
+    """空文字などで既定値を上書きできないことを確認 (A-12)"""
+    _make_template().has_parameter("MinSeverityToAlert", {
+        "Type": "String",
+        "Default": "low",
+        "AllowedValues": ["low", "medium", "high"],
+    })
+
+
+def _ssm_permissions(role_prefix: str) -> dict[str, set[str]]:
+    """Lambda の SSM 権限を {アクション: パラメータ名の CDK パラメータ} で返す"""
+    permissions: dict[str, set[str]] = {}
+    for logical_id, policy in _make_template().find_resources("AWS::IAM::Policy").items():
+        if not logical_id.startswith(role_prefix):
+            continue
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]:
+            actions = statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+            resources = statement["Resource"] if isinstance(statement["Resource"], list) else [statement["Resource"]]
+            for action in (a for a in actions if a.startswith("ssm:")):
+                for resource in resources:
+                    parts = resource["Fn::Join"][1]
+                    refs = [p["Ref"] for p in parts if isinstance(p, dict) and not p["Ref"].startswith("AWS::")]
+                    # パラメータ名の参照が無い ARN（/slack* のような広い指定）は許さない
+                    assert len(refs) == 1, parts
+                    assert parts[-1] == ("/*" if refs == ["SlackInstallationParamPrefix"] else {"Ref": refs[0]})
+                    permissions.setdefault(action, set()).add(refs[0])
+    return permissions
+
+
+def test_ssm_permissions_match_what_the_code_uses():
+    """各 Lambda の SSM 権限が、コードの読み書きするパラメータだけであることを確認 (A-14)"""
+    get, put = "ssm:GetParameter", "ssm:PutParameter"
+    installation, signing = "SlackInstallationParamPrefix", "SlackSigningSecretParamName"
+    openai, notion = "OpenAIApiKeyParamName", "NotionApiKeyParamName"
+    allowlist = "OAuthAllowedTeamIdsParamName"
+
+    assert _ssm_permissions("LambdaAAppInspect") == {get: {installation, signing, openai, notion}}
+    assert _ssm_permissions("LambdaBAppAlert") == {get: {installation, signing, notion}}
+    assert _ssm_permissions("LambdaCSlackOAuth") == {
+        get: {"SlackClientIdParamName", "SlackClientSecretParamName", "OAuthStateSecretParamName", allowlist},
+        put: {installation},
+    }
+    assert _ssm_permissions("LambdaDAppRemind") == {get: {installation, notion}}
+    assert _ssm_permissions("LambdaEAppBatch") == {get: {installation, openai, notion}}
+    assert _ssm_permissions("LambdaFAppAdmin") == {get: {allowlist}, put: {allowlist}}
+
+
+def test_ssm_env_vars_are_all_readable():
+    """環境変数で渡す SSM パラメータ名を、その Lambda が読めることを確認（権限の削りすぎを防ぐ）"""
+    for app_name, role_prefix in {
+        "app_inspect": "LambdaAAppInspect", "app_alert": "LambdaBAppAlert", "app_oauth": "LambdaCSlackOAuth",
+        "app_remind": "LambdaDAppRemind", "app_batch": "LambdaEAppBatch", "app_admin": "LambdaFAppAdmin",
+    }.items():
+        names = {v["Ref"] for k, v in _lambda_environment(app_name).items() if k.endswith("_PARAM_NAME")}
+        assert names <= _ssm_permissions(role_prefix)["ssm:GetParameter"], app_name

@@ -35,10 +35,14 @@ def _create_interactivity_event(payload_dict: dict, headers: dict = None) -> dic
 # Lambda A (app_inspect) のエッジケーステスト
 
 def test_inspect_retry_skip(mock_external_services, mock_config):
-    """Slackからの再送イベント (x-slack-retry-num) を即座にスキップすることを確認"""
+    """タイムアウトによるSlackからの再送イベントを即座にスキップすることを確認"""
     event = _create_apigw_event(
         {"type": "event_callback", "event": {"type": "message", "text": "test"}},
-        {"x-slack-retry-num": "1", "content-type": "application/json"}
+        {
+            "x-slack-retry-num": "1",
+            "x-slack-retry-reason": "http_timeout",
+            "content-type": "application/json",
+        }
     )
     resp = inspect_handler(event, {})
     

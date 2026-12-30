@@ -19,8 +19,6 @@ from app_remind.components.slack_ui import build_48h_alert_blocks
 
 logger = logging.getLogger(__name__)
 
-TITLE_TRUNCATE_LEN = 50
-
 # 未通知の違反の回収。作成直後は Lambda A（上限 30 秒）が通知を送る前かもしれないので待つ
 UNNOTIFIED_MIN_AGE_MINUTES = 3
 UNNOTIFIED_MAX_AGE_HOURS = 24
@@ -64,7 +62,7 @@ def check_message_exists(
                 inclusive=True,
                 limit=1,
             )
-    except SlackApiError as e:
+    except Exception as e:  # タイムアウトなど SlackApiError 以外も、削除とみなさない
         logger.error("Message existence check failed (%s/%s): %s", channel_id, message_ts, e)
         return MessageState.UNKNOWN
 
@@ -317,7 +315,7 @@ def _notify_deleted(slack: WebClient, fields: dict) -> bool:
         )
         logger.info("[DELETED_NOTIFIED] Thread reply sent to %s/%s", admin_channel, admin_ts)
         return True
-    except SlackApiError as e:
+    except Exception as e:
         logger.error("Failed to send deletion notification: %s", e)
         return False
 
@@ -337,6 +335,18 @@ def _close_deleted(
     stats[count_key] += 1
     if not _notify_deleted(slack, fields):
         stats["errors"] += 1
+
+
+def _process_each(
+    pages: list[dict[str, Any]], stats: dict[str, int], process: Callable[[dict[str, Any]], None],
+) -> None:
+    """レコードを 1 件ずつ処理する。1 件の失敗で残りを止めず、errors に数えて続ける"""
+    for page in pages:
+        try:
+            process(page)
+        except Exception as e:
+            logger.error("Record processing failed (%s): %s: %s", page.get("id"), type(e).__name__, e)
+            stats["errors"] += 1
 
 
 def process_reminders(
@@ -380,10 +390,9 @@ def process_reminders(
     stats["queried"] = len(pages)
     logger.info("Found %d approved records", len(pages))
 
-    for page in pages:
+    def _remind(page: dict[str, Any]) -> None:
         fields = notion.extract_reminder_fields(page)
         page_id: str = fields["page_id"]
-        title: str = fields["title"][:TITLE_TRUNCATE_LEN]
 
         # 対象条文 Relation から条文名を解決
         if fields.get("article_page_id"):
@@ -393,15 +402,15 @@ def process_reminders(
 
         parsed = notion.parse_slack_link(fields["post_link"])
         if not parsed:
-            logger.warning("[SKIP] No valid post_link: %s", title)
+            logger.warning("[SKIP] No valid post_link: %s", page_id)
             stats["skipped_no_link"] += 1
-            continue
+            return
 
         channel_id, message_ts, workspace = parsed
         client = _resolve_slack_client(workspace, slack_clients, team_id=fields.get("team_id"))
         if client is None:
             stats["skipped_no_client"] += 1
-            continue
+            return
 
         state = check_message_exists(
             client, channel_id, message_ts, notion.parse_slack_thread_ts(fields["post_link"]),
@@ -409,33 +418,34 @@ def process_reminders(
         if state is MessageState.UNKNOWN:
             logger.warning("[SKIP] Message existence unknown: %s", page_id)
             stats["errors"] += 1
-            continue
+            return
         if state is MessageState.DELETED:
-            logger.info("[DELETED] Message already deleted: %s", title)
+            logger.info("[DELETED] Message already deleted: %s", page_id)
             if dry_run:
                 stats["already_deleted"] += 1
             else:
                 _close_deleted(client, notion, fields, stats, "already_deleted")
-            continue
+            return
 
         # 警告送信日時が空のレコードはスキップ（Slackボタン未押下 or Notion手動で状態変更された異常系）
         if fields["warning_sent_at"] is None:
-            logger.info("[SKIP] warning_sent_at is empty: %s", title)
+            logger.info("[SKIP] warning_sent_at is empty: %s", page_id)
             stats["skipped_not_elapsed"] += 1
-            continue
+            return
 
         # 警告送信日時あり → 閾値経過チェック → 管理ch通知 + ステータスを 期限超過 に更新
         if not notion.is_past_threshold(fields["warning_sent_at"], hours_threshold):
-            logger.info("[SKIP] Not yet %dh: %s", hours_threshold, title)
+            logger.info("[SKIP] Not yet %dh: %s", hours_threshold, page_id)
             stats["skipped_not_elapsed"] += 1
-            continue
+            return
 
         if dry_run:
-            logger.info("[DRY RUN] Would mark 期限超過: %s", title)
+            logger.info("[DRY RUN] Would mark 期限超過: %s", page_id)
             stats["expired"] += 1
         else:
             _expire(client, notion, fields, stats, notion_api_key, template_db_id)
 
+    _process_each(pages, stats, _remind)
     return stats
 
 
@@ -466,15 +476,14 @@ def process_deletion_check(
     stats["queried"] = len(pages)
     logger.info("Found %d active violations for deletion check", len(pages))
 
-    for page in pages:
+    def _check(page: dict[str, Any]) -> None:
         fields = notion.extract_reminder_fields(page)
         page_id: str = fields["page_id"]
-        title: str = fields["title"][:TITLE_TRUNCATE_LEN]
 
         parsed = notion.parse_slack_link(fields["post_link"])
         if not parsed:
             stats["skipped_no_link"] += 1
-            continue
+            return
 
         channel_id, message_ts, workspace = parsed
         client = _resolve_slack_client(
@@ -482,7 +491,7 @@ def process_deletion_check(
         )
         if client is None:
             stats["skipped_no_client"] += 1
-            continue
+            return
 
         state = check_message_exists(
             client, channel_id, message_ts, notion.parse_slack_thread_ts(fields["post_link"]),
@@ -490,17 +499,18 @@ def process_deletion_check(
         if state is MessageState.UNKNOWN:
             logger.warning("[SKIP] Message existence unknown: %s", page_id)
             stats["errors"] += 1
-            continue
+            return
         if state is MessageState.EXISTS:
             stats["alive"] += 1
-            continue
+            return
 
-        logger.info("[DELETED] Message deleted: %s", title)
+        logger.info("[DELETED] Message deleted: %s", page_id)
         if dry_run:
             stats["deleted"] += 1
         else:
             _close_deleted(client, notion, fields, stats, "deleted")
 
+    _process_each(pages, stats, _check)
     return stats
 
 
@@ -584,7 +594,7 @@ def process_unnotified(
     logger.info("Found %d unnotified violations", len(pages))
     warning_options = _template_options("警告", notion_api_key, template_db_id)
 
-    for page in pages[:MAX_RECOVERIES_PER_RUN]:
+    def _recover(page: dict[str, Any]) -> None:
         fields = notion.extract_reminder_fields(page)
         page_id: str = fields["page_id"]
         team_id = fields.get("team_id")
@@ -593,28 +603,29 @@ def process_unnotified(
         if not parsed:
             logger.error("Cannot recover without post_link: %s", page_id)
             stats["skipped_no_link"] += 1
-            continue
+            return
         channel_id, message_ts, workspace = parsed
         client = _resolve_slack_client(workspace, slack_clients or {}, team_id=team_id)
         if client is None:
             stats["skipped_no_client"] += 1
-            continue
+            return
 
         state = check_message_exists(
             client, channel_id, message_ts, notion.parse_slack_thread_ts(fields["post_link"]),
         )
         if state is MessageState.DELETED:
             stats["skipped_deleted"] += 1
-            continue
+            return
         alert_channel = _installation_param(team_id, "alert_channel_id") if team_id else ""
         if state is MessageState.UNKNOWN or not alert_channel:
             logger.error("Cannot recover now, retry next run: %s", page_id)
             stats["errors"] += 1
-            continue
+            return
 
         if _resend_alert(client, notion, page, fields, alert_channel, warning_options):
             stats["resent"] += 1
         else:
             stats["errors"] += 1
 
+    _process_each(pages[:MAX_RECOVERIES_PER_RUN], stats, _recover)
     return stats

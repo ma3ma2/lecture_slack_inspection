@@ -182,6 +182,14 @@ def _create_violation_record_and_alert(
         return {"statusCode": 200, "body": "error_handled"}
     log_info(context, action="notion_page_created", page_id=notion_page_id)
 
+    # 重複の確認から作成までの間に、別の実行が同じ投稿を記録していないかを確かめ直す
+    if notion.is_superseded(notion_page_id, inspect_event.message_ts, post_link) is True:
+        log_info(context, action="duplicate_withdrawn", page_id=notion_page_id)
+        if not notion.archive_page(notion_page_id):
+            # 残った記録は未通知の違反として、定期処理が通知を送ることがある
+            failures.append("重複した違反ログの取り消しに失敗")
+        return {"statusCode": 200, "body": "duplicate"}
+
     article_display_name = _resolve_article_display_name(
         notion=notion,
         notion_page_id=notion_page_id,

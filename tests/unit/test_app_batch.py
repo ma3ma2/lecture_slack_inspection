@@ -128,4 +128,5 @@ def test_moderate_passes_model_to_run_moderation(mocker):
         mocker.ANY,
         "gpt-5.1-mini",
         "sample",
+        extra_articles=None,
     )

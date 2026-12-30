@@ -1,7 +1,7 @@
 """Lambda D (app_remind): EventBridgeトリガーで 48h経過通知・削除検知・未通知の違反の回収"""
 
 import os
-from typing import Any
+from typing import Any, Callable
 
 from slack_sdk import WebClient
 
@@ -30,6 +30,15 @@ def _build_workspace_clients() -> dict[str, WebClient]:
     return workspace_clients
 
 
+def _run_stage(ctx: Any, action: str, stage: Callable[[], dict[str, int]]) -> dict[str, int]:
+    """処理の 1 段を実行する。段ごと失敗しても、残りの段を止めずに失敗 1 件として数える"""
+    try:
+        return stage()
+    except Exception as e:
+        log_error(ctx, action=action, error=e)
+        return {"errors": 1}
+
+
 def _summarize_failures(
     stats: dict[str, int], deletion_stats: dict[str, int], recovery_stats: dict[str, int],
 ) -> str:
@@ -55,30 +64,25 @@ def lambda_handler(event: dict, context: Any) -> dict:
 
         notion = NotionClient(cfg.notion_api_key, cfg.notion_db_id)
 
-        stats = process_reminders(
+        stats = _run_stage(ctx, "process_reminders", lambda: process_reminders(
             notion=notion,
             hours_threshold=cfg.hours_threshold,
             slack_clients=workspace_clients,
             notion_api_key=cfg.notion_api_key,
             template_db_id=cfg.template_db_id,
-        )
+        ))
 
-        deletion_stats = process_deletion_check(
+        deletion_stats = _run_stage(ctx, "process_deletion_check", lambda: process_deletion_check(
             notion=notion,
             slack_clients=workspace_clients,
-        )
+        ))
 
-        # 回収だけの失敗で、上の処理まで失敗にしない
-        try:
-            recovery_stats = process_unnotified(
-                notion=notion,
-                slack_clients=workspace_clients,
-                notion_api_key=cfg.notion_api_key,
-                template_db_id=cfg.template_db_id,
-            )
-        except Exception as e:
-            log_error(ctx, action="recover_unnotified", error=e)
-            recovery_stats = {"errors": 1}
+        recovery_stats = _run_stage(ctx, "recover_unnotified", lambda: process_unnotified(
+            notion=notion,
+            slack_clients=workspace_clients,
+            notion_api_key=cfg.notion_api_key,
+            template_db_id=cfg.template_db_id,
+        ))
 
         elapsed_ms = total_timer.ms()
         log_info(ctx, action="completed", stats=stats,
@@ -87,7 +91,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
                  elapsed_ms=round(elapsed_ms, 1))
         emit_metric(ctx, "TotalLatencyMs", elapsed_ms, unit="Milliseconds")
 
-        # レコード単位の失敗は握って続けているので、件数でヘルスを判定する
+        # レコード単位・段単位の失敗は握って続けているので、件数でヘルスを判定する
         failure_summary = _summarize_failures(stats, deletion_stats, recovery_stats)
         if failure_summary:
             emit_metric(ctx, "RemindError", 1)
