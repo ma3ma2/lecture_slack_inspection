@@ -11,6 +11,7 @@ from ..components.slack_notifier import (
     send_edit_closed_reply,
     send_edit_still_violation_reply,
     send_new_violation_alert,
+    send_reopen_failed_reply,
 )
 from .models import InspectEvent, ModerationResult, severity_rank
 from .violation_transition import decide_edit_transition
@@ -108,6 +109,8 @@ def _get_post_link(context: Any, slack_client: Any, inspect_event: InspectEvent)
 # API の例外の文言は入力 (投稿本文やプロンプト) の抜粋を含むことがあるため、先頭だけをログに残す
 _MAX_LOGGED_ERROR_CHARS = 200
 
+_REOPEN_FAILED = "未対応への再オープンに失敗"
+
 
 def _record_if_undetermined(
     context: Any, cfg: Any, inspect_event: InspectEvent, result: ModerationResult,
@@ -140,7 +143,14 @@ def _create_violation_record_and_alert(
     notion: NotionClient,
     result: ModerationResult,
     failures: list[str],
+    reopen_page_id: str | None = None,
+    reopened_from: str | None = None,
 ) -> dict:
+    """違反を記録してアラートを送る。
+
+    reopen_page_id を渡すと、新しい記録を作らず、終了済みのその記録を 未対応 に戻す。
+    同じ投稿の記録を 2 件にすると、以後の編集がどちらを指すか決まらないため。
+    """
     identity = resolve_slack_identity(
         context=context,
         slack_client=slack_client,
@@ -149,38 +159,50 @@ def _create_violation_record_and_alert(
         raw_team_id=inspect_event.team_id,
     )
 
-    if notion.check_duplicate_violation(inspect_event.message_ts):
+    if not reopen_page_id and notion.check_duplicate_violation(inspect_event.message_ts):
         log_info(context, action="duplicate_skip", message_ts=inspect_event.message_ts)
         return {"statusCode": 200, "body": "duplicate"}
 
     post_link = _get_post_link(context, slack_client, inspect_event)
 
-    notion_page_id = notion.create_violation_log(
-        post_content=inspect_event.text,
-        user_id=identity.profile_name,
-        channel=identity.channel_name,
-        workspace=identity.workspace_name,
-        result="Violation",
-        method=getattr(result, "method", None) or "LLM",
-        reason=result.rationale,
-        severity=result.severity,
-        categories=result.categories,
-        post_link=post_link,
-        article_id=result.article_id,
-        confidence=result.confidence,
-        message_ts=inspect_event.message_ts,
-        team_id=inspect_event.team_id,
-    )
+    judgement = {
+        "post_content": inspect_event.text,
+        "method": getattr(result, "method", None) or "LLM",
+        "reason": result.rationale,
+        "severity": result.severity,
+        "categories": result.categories,
+        "confidence": result.confidence,
+    }
+    if reopen_page_id:
+        notion_page_id = (
+            reopen_page_id if notion.reopen_violation(reopen_page_id, **judgement) else None
+        )
+    else:
+        notion_page_id = notion.create_violation_log(
+            **judgement,
+            user_id=identity.profile_name,
+            channel=identity.channel_name,
+            workspace=identity.workspace_name,
+            result="Violation",
+            post_link=post_link,
+            article_id=result.article_id,
+            message_ts=inspect_event.message_ts,
+            team_id=inspect_event.team_id,
+        )
     if not notion_page_id:
         # 記録が無いと、ボタンを押しても状態を追えない。通知は送らず、失敗として残す
         log(
-            "ERROR", context, action="notion_page_created", result="fail",
+            "ERROR", context, result="fail",
+            action="notion_page_reopened" if reopen_page_id else "notion_page_created",
             channel_id=inspect_event.channel_id, message_ts=inspect_event.message_ts,
         )
         emit_metric(context, "ViolationRecordFailure", 1)
-        failures.append("違反ログの作成に失敗")
+        failures.append(_REOPEN_FAILED if reopen_page_id else "違反ログの作成に失敗")
         return {"statusCode": 200, "body": "error_handled"}
-    log_info(context, action="notion_page_created", page_id=notion_page_id)
+    log_info(
+        context, page_id=notion_page_id,
+        action="notion_page_reopened" if reopen_page_id else "notion_page_created",
+    )
 
     article_display_name = _resolve_article_display_name(
         notion=notion,
@@ -202,6 +224,7 @@ def _create_violation_record_and_alert(
         notion_page_id=notion_page_id,
         article_display_name=article_display_name,
         result=result,
+        reopened_from=reopened_from,
     )
 
     destination = {
@@ -320,6 +343,35 @@ def handle_edited_message(
 
     admin_channel_id, admin_message_ts = _extract_admin_thread_info(notion, existing_page)
     saved_post_link = _extract_url_prop(existing_page, "投稿リンク")
+
+    if decision.action == "reopen_violation":
+        try:
+            response = _create_violation_record_and_alert(
+                context=context,
+                cfg=cfg,
+                inspect_event=inspect_event,
+                slack_client=slack_client,
+                notion=notion,
+                result=result,
+                failures=failures,
+                reopen_page_id=existing_page["id"],
+                reopened_from=decision.current_status,
+            )
+        except Exception as e:
+            # 未対応 に戻したあとの通知の失敗は、定期処理が送り直す
+            log_error(context, action="external_service_call", error=e)
+            failures.append(f"記録・通知の処理に失敗: {type(e).__name__}")
+            return {"statusCode": 200, "body": "error_handled"}
+        if _REOPEN_FAILED in failures and admin_channel_id and admin_message_ts:
+            # 編集イベントは再送されず、記録も終了済みのままなので、人に知らせる
+            send_reopen_failed_reply(
+                slack_client=slack_client,
+                admin_channel_id=admin_channel_id,
+                admin_message_ts=admin_message_ts,
+                current_status=decision.current_status or "",
+                post_link=saved_post_link,
+            )
+        return response
 
     if decision.action == "reply_still_violation":
         if admin_channel_id and admin_message_ts:

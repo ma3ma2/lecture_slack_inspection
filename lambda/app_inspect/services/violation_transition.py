@@ -6,12 +6,15 @@ from typing import Any, Literal
 from .models import ModerationResult, severity_rank
 
 ACTIVE_VIOLATION_STATUSES = {"警告済み", "期限超過", "再警告済み"}
+# 対応が終わったもの。ここから再び違反になったら、対応の流れに戻す
+TERMINAL_STATUSES = {"対応終了", "対応不要"}
 
 
 @dataclass(frozen=True)
 class EditDecision:
     action: Literal[
         "create_new_violation",
+        "reopen_violation",
         "reply_still_violation",
         "close_by_edit",
         "no_action",
@@ -42,7 +45,10 @@ def decide_edit_transition(
     if result.is_violation:
         if severity_rank(result.severity) >= severity_rank(min_severity_to_alert):
             return EditDecision(
-                action="reply_still_violation",
+                action=(
+                    "reopen_violation" if current_status in TERMINAL_STATUSES
+                    else "reply_still_violation"
+                ),
                 current_status=current_status,
             )
         return EditDecision(
