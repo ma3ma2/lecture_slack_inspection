@@ -96,8 +96,7 @@ def _build_moderation_executor(
                 log_error(context, action="fetch_local_rules", error=e)
 
             llm_client = _build_llm_client(cfg, aws_context)
-            log_info(context, action="info_text", text=text[:20]) # 違反対象のメッセージ最初の20文字を記録
-            
+
             result = run_moderation(
                 llm_client,
                 cfg.openai_model,

@@ -19,8 +19,6 @@ from app_remind.components.slack_ui import build_48h_alert_blocks
 
 logger = logging.getLogger(__name__)
 
-TITLE_TRUNCATE_LEN = 50
-
 # 未通知の違反の回収。作成直後は Lambda A（上限 30 秒）が通知を送る前かもしれないので待つ
 UNNOTIFIED_MIN_AGE_MINUTES = 3
 UNNOTIFIED_MAX_AGE_HOURS = 24
@@ -395,7 +393,6 @@ def process_reminders(
     def _remind(page: dict[str, Any]) -> None:
         fields = notion.extract_reminder_fields(page)
         page_id: str = fields["page_id"]
-        title: str = fields["title"][:TITLE_TRUNCATE_LEN]
 
         # 対象条文 Relation から条文名を解決
         if fields.get("article_page_id"):
@@ -405,7 +402,7 @@ def process_reminders(
 
         parsed = notion.parse_slack_link(fields["post_link"])
         if not parsed:
-            logger.warning("[SKIP] No valid post_link: %s", title)
+            logger.warning("[SKIP] No valid post_link: %s", page_id)
             stats["skipped_no_link"] += 1
             return
 
@@ -423,7 +420,7 @@ def process_reminders(
             stats["errors"] += 1
             return
         if state is MessageState.DELETED:
-            logger.info("[DELETED] Message already deleted: %s", title)
+            logger.info("[DELETED] Message already deleted: %s", page_id)
             if dry_run:
                 stats["already_deleted"] += 1
             else:
@@ -432,18 +429,18 @@ def process_reminders(
 
         # 警告送信日時が空のレコードはスキップ（Slackボタン未押下 or Notion手動で状態変更された異常系）
         if fields["warning_sent_at"] is None:
-            logger.info("[SKIP] warning_sent_at is empty: %s", title)
+            logger.info("[SKIP] warning_sent_at is empty: %s", page_id)
             stats["skipped_not_elapsed"] += 1
             return
 
         # 警告送信日時あり → 閾値経過チェック → 管理ch通知 + ステータスを 期限超過 に更新
         if not notion.is_past_threshold(fields["warning_sent_at"], hours_threshold):
-            logger.info("[SKIP] Not yet %dh: %s", hours_threshold, title)
+            logger.info("[SKIP] Not yet %dh: %s", hours_threshold, page_id)
             stats["skipped_not_elapsed"] += 1
             return
 
         if dry_run:
-            logger.info("[DRY RUN] Would mark 期限超過: %s", title)
+            logger.info("[DRY RUN] Would mark 期限超過: %s", page_id)
             stats["expired"] += 1
         else:
             _expire(client, notion, fields, stats, notion_api_key, template_db_id)
@@ -482,7 +479,6 @@ def process_deletion_check(
     def _check(page: dict[str, Any]) -> None:
         fields = notion.extract_reminder_fields(page)
         page_id: str = fields["page_id"]
-        title: str = fields["title"][:TITLE_TRUNCATE_LEN]
 
         parsed = notion.parse_slack_link(fields["post_link"])
         if not parsed:
@@ -508,7 +504,7 @@ def process_deletion_check(
             stats["alive"] += 1
             return
 
-        logger.info("[DELETED] Message deleted: %s", title)
+        logger.info("[DELETED] Message deleted: %s", page_id)
         if dry_run:
             stats["deleted"] += 1
         else:

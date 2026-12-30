@@ -199,7 +199,7 @@ Slack 投稿監視 Bot のリグレッションテストです。**デプロイ�
 
 | # | 操作 | 期待結果 | 判定 |
 |---|---|---|---|
-| 6-1 | `team_id` と `channel_id` を指定し、**`dry_run: true`** で実行する | 違反候補がログに出るだけで、**Notion には登録されない**（安全確認用） | ☐ |
+| 6-1 | `team_id` と `channel_id` を指定し、**`dry_run: true`** で実行する | 違反候補の `ts`・重大度・条文 ID がログに出るだけで（本文・判定理由は出ない）、**Notion には登録されない**（安全確認用） | ☐ |
 | 6-2 | `dry_run` なしで実行する | 過去の違反投稿が Notion に登録され、戻り値に `scanned` / `violations` / `duplicates` 件数が返る | ☐ |
 | 6-3 | 既に登録済みの違反を含む範囲を再スキャンする | **重複は登録されず** `duplicates` にカウントされる | ☐ |
 | 6-4 | `team_id` または `channel_id` を**指定せずに**実行する | エラー応答が返る（`team_id and channel_id are required`）が、Lambda 自体はクラッシュしない | ☐ |

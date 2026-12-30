@@ -65,10 +65,10 @@ def lambda_handler(event: dict, context: Any) -> dict:
                     ctx,
                     action="dry_run_violation",
                     ts=msg.get("ts"),
-                    text=text[:200],
+                    text_length=len(text),
                     severity=result.severity,
                     article_id=result.article_id,
-                    rationale=result.rationale[:200] if result.rationale else None,
+                    has_rationale=bool(result.rationale),
                 )
                 continue
 
