@@ -15,6 +15,7 @@ USER_TOKEN = "xoxp-dummy-user"
         ({"ok": True, "team": None, "enterprise": {"id": "E1"}, "access_token": BOT_TOKEN}, [BOT_TOKEN]),
         ({"ok": True, "access_token": BOT_TOKEN, "authed_user": {"access_token": USER_TOKEN}}, [BOT_TOKEN, USER_TOKEN]),
         ({"ok": True, "team": {"id": "T1"}, "authed_user": {"id": "U1"}}, []),
+        ({"ok": True, "access_token": BOT_TOKEN, "authed_user": "U1"}, [BOT_TOKEN]),
     ],
 )
 def test_incomplete_payload_logs_only_keys_and_revokes(monkeypatch, capsys, payload, revoked):
@@ -51,3 +52,24 @@ def test_incomplete_payload_logs_only_keys_and_revokes(monkeypatch, capsys, payl
     assert '"payload_keys"' in out
     assert BOT_TOKEN not in out + resp["body"]
     assert USER_TOKEN not in out + resp["body"]
+
+
+def test_revoke_failure_logs_only_error_code(monkeypatch, capsys):
+    """HTTP 200 でも ok: false なら失効の失敗を記録し、応答本文とトークン値は出さないこと"""
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"ok": False, "error": "invalid_auth", "detail": f"response body {BOT_TOKEN}"}
+
+    monkeypatch.setattr(oauth.requests, "post", lambda *args, **kwargs: Response())
+
+    oauth._revoke_token(BOT_TOKEN)
+
+    out = capsys.readouterr().out
+    assert '"level":"ERROR"' in out
+    assert '"error_message":"invalid_auth"' in out
+    assert "response body" not in out
+    assert BOT_TOKEN not in out

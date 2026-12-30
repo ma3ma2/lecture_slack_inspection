@@ -144,11 +144,16 @@ def _revoke_token(token: str | None) -> None:
     if not token:
         return
     try:
-        requests.post(
+        resp = requests.post(
             "https://slack.com/api/auth.revoke",
             headers={"Authorization": f"Bearer {token}"},
             timeout=10,
-        ).raise_for_status()
+        )
+        resp.raise_for_status()
+        # Slack は失効できなくても HTTP 200 で ok: false を返す。残すのはエラーコードだけ
+        result = resp.json()
+        if not result.get("ok"):
+            raise RuntimeError(str(result.get("error", "unknown_error")))
     except Exception as e:
         log_error(build_context({}, {}, service=SERVICE), action="token_revoke_failed", error=e)
 
@@ -289,7 +294,9 @@ def _handle_callback(event: dict[str, Any], context: Any) -> dict:
         # 組織単位のインストールなどでは team が無くてもトークンは発行されている。
         # 値はログに出さず、使わないトークンは失効させる
         _revoke_token(access_token)
-        _revoke_token((payload.get("authed_user") or {}).get("access_token"))
+        authed_user = payload.get("authed_user")
+        if isinstance(authed_user, dict):
+            _revoke_token(authed_user.get("access_token"))
         log_info(context, action="oauth_payload_error", result="fail", payload_keys=sorted(payload))
         return _html(500, "Slack OAuth response is incomplete. The app was not installed.")
 
