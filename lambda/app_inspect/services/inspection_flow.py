@@ -7,6 +7,7 @@ from common.observability import emit_metric, log, log_error, log_info
 
 from ..components.slack_identity import resolve_slack_identity
 from ..components.slack_notifier import (
+    send_edit_close_failed_reply,
     send_edit_closed_reply,
     send_edit_still_violation_reply,
     send_new_violation_alert,
@@ -290,8 +291,21 @@ def handle_edited_message(
 
     if decision.action == "close_by_edit":
         page_id = existing_page.get("id")
-        if isinstance(page_id, str) and page_id:
-            notion.mark_closed_by_edit(page_id)
+        closed = isinstance(page_id, str) and page_id and notion.mark_closed_by_edit(page_id)
+        if not closed:
+            log(
+                "ERROR", context, action="edit_judge", result="close_failed",
+                page_id=page_id, status=decision.current_status,
+            )
+            # 編集イベントは再送されず、自動では閉じ直せないので、人に知らせる
+            if admin_channel_id and admin_message_ts:
+                send_edit_close_failed_reply(
+                    slack_client=slack_client,
+                    admin_channel_id=admin_channel_id,
+                    admin_message_ts=admin_message_ts,
+                    post_link=saved_post_link,
+                )
+            return {"statusCode": 200, "body": "error_handled"}
 
         if admin_channel_id and admin_message_ts:
             send_edit_closed_reply(

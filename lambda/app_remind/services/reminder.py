@@ -197,12 +197,12 @@ def _send_48h_notification(
         logger.error("Failed to send 48h notification: %s", e)
 
 
-def _notify_deleted(slack: WebClient, fields: dict) -> None:
-    """管理chのスレッドに「投稿が削除されました」を通知"""
+def _notify_deleted(slack: WebClient, fields: dict) -> bool:
+    """管理chのスレッドに「投稿が削除されました」を通知。通知先が無ければ何もせず True"""
     admin_channel = fields.get("admin_channel_id")
     admin_ts = fields.get("admin_message_ts")
     if not admin_channel or not admin_ts:
-        return
+        return True
     try:
         slack.chat_postMessage(
             channel=admin_channel,
@@ -210,8 +210,27 @@ def _notify_deleted(slack: WebClient, fields: dict) -> None:
             text="✅ 投稿が削除されました。対応ステータスを「対応終了」に更新しました。",
         )
         logger.info("[DELETED_NOTIFIED] Thread reply sent to %s/%s", admin_channel, admin_ts)
+        return True
     except SlackApiError as e:
         logger.error("Failed to send deletion notification: %s", e)
+        return False
+
+
+def _close_deleted(
+    slack: WebClient, notion: NotionClient, fields: dict, stats: dict[str, int], count_key: str,
+) -> None:
+    """削除された投稿のレコードを対応終了にする。
+
+    更新できたときだけ通知する。失敗したら次回の定期処理でやり直す。
+    """
+    page_id = fields["page_id"]
+    if not notion.mark_closed(page_id):
+        logger.error("Failed to mark 対応終了: %s", page_id)
+        stats["errors"] += 1
+        return
+    stats[count_key] += 1
+    if not _notify_deleted(slack, fields):
+        stats["errors"] += 1
 
 
 def process_reminders(
@@ -286,10 +305,10 @@ def process_reminders(
             continue
         if state is MessageState.DELETED:
             logger.info("[DELETED] Message already deleted: %s", title)
-            stats["already_deleted"] += 1
-            if not dry_run:
-                notion.mark_closed(page_id)
-                _notify_deleted(client, fields)
+            if dry_run:
+                stats["already_deleted"] += 1
+            else:
+                _close_deleted(client, notion, fields, stats, "already_deleted")
             continue
 
         # 警告送信日時が空のレコードはスキップ（Slackボタン未押下 or Notion手動で状態変更された異常系）
@@ -384,10 +403,10 @@ def process_deletion_check(
             continue
 
         logger.info("[DELETED] Message deleted: %s", title)
-        stats["deleted"] += 1
-        if not dry_run:
-            notion.mark_closed(page_id)
-            _notify_deleted(client, fields)
+        if dry_run:
+            stats["deleted"] += 1
+        else:
+            _close_deleted(client, notion, fields, stats, "deleted")
 
     return stats
 

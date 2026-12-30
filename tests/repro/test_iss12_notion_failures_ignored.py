@@ -79,16 +79,17 @@ def test_handle_new_message_sends_alert_without_notion_page_id_when_notion_creat
     assert "notion_page_id" not in button_value or not button_value["notion_page_id"]
 
 
-def test_handle_approve_violation_returns_true_even_when_notion_update_fails(
+def test_handle_approve_violation_shows_sent_but_unrecorded_when_notion_update_fails(
     load_contract_fixture, mocker
 ):
-    """Notion の update_status が False を返しても handle_approve_violation が True を返しボタンが消える（chat_update が呼ばれる）ことを確かめる。"""
+    """Notion の update_status が False を返したら False を返し、「送信済み・記録に失敗」と記録だけの再試行ボタンに差し替えることを確かめる。"""
     payload = load_contract_fixture("interactivity_button_click_approve.json")
     context = parse_action_context(payload)
     assert context is not None
 
     mock_slack = MagicMock()
     mock_notion = MagicMock(spec=NotionClient)
+    mock_notion.get_status.return_value = "未対応"
     mock_notion.update_status.return_value = False
 
     mocker.patch("app_alert.services.actions.resolve_template", return_value="警告テンプレート本文")
@@ -100,6 +101,10 @@ def test_handle_approve_violation_returns_true_even_when_notion_update_fails(
         responder_id="U_ADMIN_01",
     )
 
-    assert result is True
+    assert result is False
     mock_notion.update_status.assert_called_once()
     mock_slack.chat_update.assert_called_once()
+    kwargs = mock_slack.chat_update.call_args.kwargs
+    assert "送信済み" in kwargs["text"] and "失敗" in kwargs["text"]
+    buttons = [e for b in kwargs["blocks"] if b["type"] == "actions" for e in b["elements"]]
+    assert [b["action_id"] for b in buttons] == ["retry_record"]

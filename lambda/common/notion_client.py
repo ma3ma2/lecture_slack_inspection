@@ -287,6 +287,26 @@ class NotionClient:
             logger.error(f"Page update failed for {page_id}: {e}")
             return False
 
+    def get_page(self, page_id: str) -> Optional[dict[str, Any]]:
+        """ページの現在の内容を取得する。取得できなければ None"""
+        try:
+            resp = requests.get(f"{_NOTION_API_BASE}/pages/{page_id}", headers=self.headers, timeout=5)
+            if not resp.ok:
+                logger.error("Page fetch failed for %s: %s", page_id, resp.status_code)
+                return None
+            return resp.json()
+        except Exception as e:
+            logger.error("Page fetch failed for %s: %s", page_id, e)
+            return None
+
+    def get_status(self, page_id: str) -> Optional[str]:
+        """対応ステータスの現在値を返す。未設定なら空文字、取得できなければ None"""
+        page = self.get_page(page_id)
+        if page is None:
+            return None
+        select = (page.get("properties", {}).get("対応ステータス") or {}).get("select") or {}
+        return select.get("name") or ""
+
     def update_status(
         self,
         page_id: str,

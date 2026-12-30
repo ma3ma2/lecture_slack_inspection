@@ -68,6 +68,14 @@ def mock_env(monkeypatch):
     monkeypatch.setenv("OPENAI_MODEL", "gpt-4")
 
 
+@pytest.fixture(autouse=True)
+def clear_sent_unrecorded():
+    """Lambda B がプロセス内に持つ「送信済み・未記録」をテスト間で持ち越さない"""
+    from app_alert.services.actions import _sent_unrecorded
+
+    _sent_unrecorded.clear()
+
+
 @pytest.fixture
 def mock_config(mocker):
     """Configオブジェクトのモック"""
@@ -101,6 +109,7 @@ def mock_external_services(mocker):
     mock_openai_client = mocker.MagicMock()
     mock_notion_client = mocker.MagicMock()
     mock_notion_client.check_duplicate_violation.return_value = False
+    mock_notion_client.get_status.return_value = "未対応"
 
     mocker.patch("common.secret_manager.get_secret", return_value="secret")
     mocker.patch("common.secret_manager.get_parameter_by_name", return_value="dummy")
